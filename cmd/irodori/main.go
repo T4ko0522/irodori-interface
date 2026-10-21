@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -157,6 +158,7 @@ func serve(args []string) error {
 	authority := f.String("authority", "127.0.0.1:8080", "signed external host[:port]")
 	socket := f.String("socket", "", "worker socket (defaults to data-dir/worker.sock)")
 	queue := f.Int("queue-limit", 16, "maximum queued generations")
+	corsOrigins := f.String("cors-origins", "", "comma-separated allowed Web origins")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -196,11 +198,21 @@ func serve(args []string) error {
 		return err
 	}
 	defer app.Close()
+	var origins []string
+	if *corsOrigins != "" {
+		for _, origin := range strings.Split(*corsOrigins, ",") {
+			origins = append(origins, strings.TrimSpace(origin))
+		}
+	}
+	handler, err := auth.CORS(origins, a.Wrap(app.Handler()))
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	done := make(chan struct{})
 	go func() { app.Run(ctx); close(done) }()
-	srv := &http.Server{Addr: *listen, Handler: a.Wrap(app.Handler()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 330 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 330 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	fmt.Fprintln(os.Stderr, "Irodori API listening on", *listen)

@@ -20,13 +20,15 @@ jobs:
             .uv-cache
             .cache/go-build
             .cache/go-mod
-          key: checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'go.sum', 'uv.lock') }}
+            ~/.npm
+          key: checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'go.sum', 'uv.lock', 'web/package-lock.json') }}
       - name: Check locked environment
         run: |
           nix flake lock --no-update-lock-file
           nix develop --command uv lock --locked
           nix develop --command uv sync --locked
           nix develop --command go mod tidy -diff
+          nix develop --command npm --prefix web ci
       - name: Check, test and build without models
         env:
           GOCACHE: ${{ github.workspace }}/.cache/go-build
@@ -84,6 +86,7 @@ jobs:
           nix develop --command go build -trimpath -o dist/irodori-interface/bin/irodori ./cmd/irodori
           cp -R worker scripts deploy docs dist/irodori-interface/
           cp pyproject.toml uv.lock flake.nix flake.lock go.mod go.sum README.md dist/irodori-interface/
+          git archive HEAD web | tar -x -C dist/irodori-interface
           tar -czf dist/irodori-interface-darwin-arm64.tar.gz -C dist irodori-interface
           shasum -a 256 dist/irodori-interface-darwin-arm64.tar.gz > dist/SHA256SUMS
       - name: Publish release artifacts

@@ -24,6 +24,7 @@
           default = pkgs.mkShell {
             packages = with pkgs; [
               go
+              nodejs_24
               actionlint
               shellcheck
               golangci-lint

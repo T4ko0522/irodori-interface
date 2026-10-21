@@ -182,6 +182,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /characters/{id}", s.character)
 	m.HandleFunc("PATCH /characters/{id}", s.patchCharacter)
 	m.HandleFunc("DELETE /characters/{id}", s.deleteCharacter)
+	m.HandleFunc("GET /characters/{id}/references", s.references)
+	m.HandleFunc("PUT /characters/{id}/references", s.replaceReferences)
+	m.HandleFunc("GET /characters/{id}/references/{reference}/audio", s.referenceAudio)
 	m.HandleFunc("GET /characters/{id}/styles", s.styles)
 	m.HandleFunc("POST /characters/{id}/styles", s.createStyle)
 	m.HandleFunc("GET /characters/{id}/styles/{style}", s.style)
@@ -234,12 +237,10 @@ func (s *Server) character(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) createCharacter(w http.ResponseWriter, r *http.Request) {
 	var q struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Caption     string `json:"caption"`
-		References  []struct {
-			WAV string `json:"wav_base64"`
-		} `json:"references"`
+		Name        string           `json:"name"`
+		Description string           `json:"description"`
+		Caption     string           `json:"caption"`
+		References  []referenceInput `json:"references"`
 	}
 	if !decode(w, r, &q) {
 		return
@@ -249,38 +250,12 @@ func (s *Server) createCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := storedCharacter{Character: Character{ID: id(), Name: q.Name, Description: q.Description, DefaultStyleID: id()}, Paths: []string{}}
-	total := 0
-	seconds := 0.0
-	for _, ref := range q.References {
-		b, e := decodeWAV(ref.WAV)
-		if e != nil {
-			fail(w, 422, "invalid_reference")
-			return
-		}
-		dur, _, _, e := wavInfo(b, true)
-		if e != nil {
-			fail(w, 422, "invalid_reference")
-			return
-		}
-		total += len(b)
-		seconds += dur
-		if total > 16<<20 || seconds > 120 {
-			fail(w, 422, "invalid_reference")
-			return
-		}
+	paths, status, code := s.prepareReferences(q.References)
+	if status != 0 {
+		fail(w, status, code)
+		return
 	}
-	for _, ref := range q.References {
-		b, _ := decodeWAV(ref.WAV)
-		p := filepath.Join(s.cfg.DataDir, "references", id()+".wav")
-		if e := os.WriteFile(p, b, 0600); e != nil {
-			for _, p := range c.Paths {
-				_ = os.Remove(p)
-			}
-			fail(w, 500, "storage_error")
-			return
-		}
-		c.Paths = append(c.Paths, p)
-	}
+	c.Paths = paths
 	var validation struct {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
