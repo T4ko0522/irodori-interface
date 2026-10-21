@@ -1,0 +1,8 @@
+tunnel: REPLACE_WITH_TUNNEL_UUID
+credentials-file: /ABSOLUTE/PRIVATE/PATH/TUNNEL_UUID.json
+ingress:
+  - hostname: api.example.com
+    service: http://127.0.0.1:8080
+  - service: http_status:404
+# Preserve the original public Host header. Do not set originRequest.httpHostHeader
+# to localhost: Go verifies @authority against its --authority value.

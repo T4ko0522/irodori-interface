@@ -1,0 +1,93 @@
+# API 契約
+
+初期版の呼び出し元は管理CLIまたは自作クライアント。全有効鍵で全リソースを共有する。以下の初期上限を採用した。負荷試験・聴取を踏まえた調整は今後の判断事項とする。
+
+## 共通
+
+- 計画書のパスをそのまま使用し、公開時はHTTPS。Goはループバックで待機する。
+- JSONはUTF-8 / snake_case。JSON操作では `Content-Type: application/json` を送る。未知フィールド、複数JSON値を拒否する。整数型に復号できない数値（seedのint64表現範囲超過を含む）は400、型の範囲内での値制約違反は422。PATCHの省略・nullは変更なし。
+- 時刻はUTCのRFC3339。IDはサーバー生成の不透明文字列。
+- エラーは `{"code":"invalid_steps","message":"invalid_steps"}`。messageを分岐に使わない。
+- 主な失敗: 400=JSON・cursor・冪等キー不正、401=認証、404=不存在、409=状態・冪等性競合、410=期限切れ、422=入力制約、429=待機キュー満杯、503=ワーカー使用不可、500=永続化失敗。
+- 正常応答も含め `Cache-Control: no-store`。音声にも同じ認証を適用する。
+- 本文は最大32 MiB。参照音声合計は復号後16 MiB。テキスト等を通常ログへ記録しない。
+
+## 署名プロファイル
+
+[RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html) のEd25519、[RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html) のContent-Digestを使用する。実装は本プロファイルのcanonical Structured Fields表現だけを受け付ける。一般的なHTTP署名のすべての形式に対応するものではない。付属CLIの `request` が署名を生成する。
+
+署名対象を次の順にする。
+
+1. `@method`, `@authority`, `@path`, `@query`, `content-digest`
+2. 本文が非空なら `content-type`
+3. `POST /generations` なら `idempotency-key`（ルーターが解釈する復号済みパスで判定）
+
+`@path`は送信時のescaped path、`@query`は先頭の `?` と未加工のquery。queryなしも `?`。`@authority`はHTTP Hostに一致し、サーバーの `--authority` とも完全一致させる。Forwarded/X-Forwarded-*からauthorityを作らない。Tunnelを構成する際は外部Hostを保持する。
+
+本文が空でもSHA-256ダイジェストが必要。署名のラベルは `sig1`、algorithmは `ed25519`。署名パラメータの順は任意だが重複・未知パラメータは拒否する。Structured Fieldsライブラリのcanonical再出力と一致する表記のみ受理する。
+
+```http
+Content-Digest: sha-256=:BASE64_OF_SHA256_RAW_BODY:
+Signature-Input: sig1=("@method" "@authority" "@path" "@query" "content-digest" "content-type" "idempotency-key");created=UNIX;expires=UNIX;nonce="RANDOM";keyid="laptop";alg="ed25519"
+Signature: sig1=:BASE64_ED25519_SIGNATURE:
+```
+
+上記はプレースホルダー表記。署名ベースの各行は `"component": value`、最後は `"@signature-params": (covered components);parameters`、改行はLF、末尾LFなし。
+
+- `created` は現在から300秒以内の過去、未来は30秒まで。`expires > now`、`0 < expires-created <= 300秒`。
+- nonceは22〜128文字の可視ASCII。CLIは192 bit乱数を使用する。同じ鍵のnonceは有効期限まで原子的に一度だけ受理する。
+- 複数値の署名関連ヘッダー、非canonical表現、未知鍵・失効鍵は拒否。鍵IDは1〜100文字の可視ASCIIで引用符・逆斜線不可。
+- 鍵管理はローカルCLIのみ。秘密鍵は呼び出し元に置く。CLIはPKCS8秘密鍵 / PKIX公開鍵のPEMを使用する。
+
+## プリセット
+
+| 操作 | パス | 成功 |
+| --- | --- | --- |
+| 作成・一覧 | `POST /characters` / `GET /characters` | 201 / 200 |
+| 取得・編集・削除 | `/characters/{id}` のGET / PATCH / DELETE | 200 / 200 / 204 |
+| スタイル作成・一覧 | `/characters/{id}/styles` のPOST / GET | 201 / 200 |
+| スタイル取得・編集・削除 | `/characters/{id}/styles/{style_id}` のGET / PATCH / DELETE | 200 / 200 / 204 |
+
+キャラクター作成:
+
+```json
+{"name":"案内役","description":"日本語の案内","caption":"落ち着いた自然な声で話す。","references":[{"wav_base64":"BASE64_WAV"}]}
+```
+
+- nameは1〜100文字、descriptionは0〜2000文字、captionは1〜2000文字。空白だけのtext/captionはワーカーが拒否する。
+- WAVはRIFF PCM16、mono/stereo、8〜48 kHz、1本1〜30秒、1〜4本、合計120秒以下。ファイル名やURLを公開APIから渡せない。
+- 参照前処理とtoken検証が成功してから作成。作成時にcaptionから名前 `default` のスタイルを作り、`default_style_id` を設定する。
+- 応答は `id,name,description,default_style_id`。一覧は配列。スタイルは `id,character_id,name,caption`。
+- PATCHキャラクターは `name,description,default_style_id`、PATCHスタイルは `name,caption`。スタイル作成は `name,caption` 必須。
+- 参照素材は不変。変更する場合は新しいキャラクターを作る。所属が違う既定スタイルは422、既定スタイルの削除は409。
+- 削除後も受付済みジョブはsnapshotで実行する。削除済みキャラクターの参照・特徴量キャッシュの自動回収は未実装。
+
+## 生成
+
+```json
+{"text":"こんにちは。","character_id":"CHARACTER_ID","style_id":"STYLE_ID","model":"small-mf","steps":8,"seed":42}
+```
+
+`POST /generations` は202と `Location: /generations/{id}`、ジョブ表現を返す。
+
+- 必須はtext、character_id。textは1〜1000文字、さらにモデルtoken上限を検証する。captionもtoken上限を検証し、黙って切り詰めない。
+- style_id省略時はキャラクターの既定スタイル。モデル省略時は `small-mf`、steps省略時はMF=8 / Small=40。MFは4/8/16、Smallは40のみ。
+- seedは0〜2^63-1。省略時に乱数を決定して記録する。captionと参照・キャラクター/スタイル名・モデル設定を受付時に固定する。
+- 初期待機上限16件（`--queue-limit`で変更可）、同時推論1件。ワーカー呼び出し上限300秒。モデル切り替えは旧runtimeを解放してからロードする。
+- `Idempotency-Key` は1〜128文字の可視ASCII。鍵IDと操作の範囲で24時間保持し、同じraw本文なら同じjobを202で返す。異なる本文は409。jobがGC済みなら410。同じ内容でもJSON表記が異なれば別本文と扱う。
+- 通信失敗・503・429は待機して再試行できる。再送時は新しいnonceと署名、同じ冪等キー・本文を使用する。指数バックオフを用い、状態確認は2秒以上空ける。
+
+| 操作 | パス | 成功・制約 |
+| --- | --- | --- |
+| 状態取得 | `GET /generations/{id}` | 200、全状態 |
+| 待機中キャンセル | `POST /generations/{id}/cancellations` | 200、空本文か `{}`。queued以外409 |
+| 音声取得 | `GET /generations/{id}/audio` | 200 audio/wav、成功前409、期限到達410、GC後404 |
+| 音声一覧 | `GET /generations?limit=20&cursor=...` | 200、成功かつファイルが残るjobのみ |
+
+状態遷移は `queued → running → succeeded/failed` または `queued → cancelled`。再起動時はqueuedを復旧し、runningは `interrupted` のfailedとする。実行中キャンセルは対応しない。
+
+ジョブ表現には `id,state,text,character_id,character_name,style_id,style_name,model,steps,seed,key_id,created_at,completed_at?,expires_at?,error_code?,downloadable,status_url,audio_url?` がある。共有リソースなので全有効鍵がtextを含む同じ情報を読める。
+
+成功時は完了から6時間、失敗・キャンセルも終了から6時間保持。期限到達時点で音声を拒否し、起動時・60秒ごとのGCで音声→記録の順に削除する。削除失敗は再試行する。開始済みのダウンロードはファイルを開いた時点の期限判定で続行する。
+
+一覧は `{"items":[...],"next_cursor":"..."}`。完了時刻降順、同時刻はID降順。limitは1〜100（既定20）。cursorは不透明としてそのまま渡す。期限切れもGC前なら含め、`downloadable:false` としaudio_urlを返さない。次ページ取得までにGCされる場合があり、一覧はsnapshotではない。
