@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.irodori.worker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NIX@</string>
+		<string>develop</string>
+		<string>path:@ROOT@</string>
+		<string>--command</string>
+		<string>uv</string>
+		<string>run</string>
+		<string>--locked</string>
+		<string>--extra</string>
+		<string>inference</string>
+		<string>python</string>
+		<string>-m</string>
+		<string>irodori_worker</string>
+		<string>--data-dir</string>
+		<string>@DATA@</string>
+		<string>--socket</string>
+		<string>@DATA@/worker.sock</string>
+		<string>--models</string>
+		<string>@MODELS@</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@ROOT@</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@DATA@/logs/worker.log</string>
+	<key>StandardErrorPath</key>
+	<string>@DATA@/logs/worker.error.log</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HF_HUB_OFFLINE</key>
+		<string>1</string>
+		<key>TRANSFORMERS_OFFLINE</key>
+		<string>1</string>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>

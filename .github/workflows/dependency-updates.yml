@@ -1,0 +1,35 @@
+name: Nix and Python dependency updates
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - name: Update locks and validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git switch -c chore/nix-python-updates
+          nix flake update
+          nix develop --command uv lock --upgrade
+          nix develop --command uv sync --locked
+          nix develop --command bash scripts/check.sh ci
+          if git diff --quiet -- flake.lock uv.lock; then exit 0; fi
+          if gh pr list --head chore/nix-python-updates --json number --jq 'length' | tr -d '\n' | grep -q '^1$'; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add flake.lock uv.lock
+          git commit -m 'build(deps): NixとPythonの依存を更新する'
+          git push origin HEAD
+          gh pr create --title 'build(deps): NixとPythonの依存を更新する' --body '固定済み依存の更新候補です。モデルを使わない通常検証を更新後の環境で実行しています。手動レビュー後にマージしてください。'

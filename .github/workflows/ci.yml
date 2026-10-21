@@ -1,0 +1,94 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'ci/**', 'build/**', 'chore/**']
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .uv-cache
+            .cache/go-build
+            .cache/go-mod
+          key: checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'go.sum', 'uv.lock') }}
+      - name: Check locked environment
+        run: |
+          nix flake lock --no-update-lock-file
+          nix develop --command uv lock --locked
+          nix develop --command uv sync --locked
+          nix develop --command go mod tidy -diff
+      - name: Check, test and build without models
+        env:
+          GOCACHE: ${{ github.workspace }}/.cache/go-build
+          GOMODCACHE: ${{ github.workspace }}/.cache/go-mod
+        run: |
+          mkdir -p reports
+          set -o pipefail
+          nix develop --command bash scripts/check.sh ci 2>&1 | tee reports/checks.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: checks-diagnostics
+          path: reports/
+          retention-days: 7
+  macos-worker:
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .uv-cache
+          key: inference-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'uv.lock') }}
+      - name: Import worker without downloading models
+        run: |
+          mkdir -p reports
+          set -o pipefail
+          nix develop --command uv sync --locked --extra inference 2>&1 | tee reports/install.log
+          nix develop --command uv run --locked --extra inference python -m irodori_worker --check-imports 2>&1 | tee reports/import.log
+          nix develop --command uv run --locked --extra inference pytest worker/tests/test_http.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: macos-worker-diagnostics
+          path: reports/
+          retention-days: 7
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, macos-worker]
+    runs-on: macos-14
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - name: Package checked commit for Apple Silicon
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          mkdir -p dist/irodori-interface/bin
+          nix develop --command go build -trimpath -o dist/irodori-interface/bin/irodori ./cmd/irodori
+          cp -R worker scripts deploy docs dist/irodori-interface/
+          cp pyproject.toml uv.lock flake.nix flake.lock go.mod go.sum README.md dist/irodori-interface/
+          tar -czf dist/irodori-interface-darwin-arm64.tar.gz -C dist irodori-interface
+          shasum -a 256 dist/irodori-interface-darwin-arm64.tar.gz > dist/SHA256SUMS
+      - name: Publish release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" dist/irodori-interface-darwin-arm64.tar.gz dist/SHA256SUMS --verify-tag --generate-notes
