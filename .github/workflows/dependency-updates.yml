@@ -24,6 +24,7 @@ jobs:
           nix flake update
           nix develop --command uv lock --upgrade
           nix develop --command uv sync --locked
+          nix develop --command npm --prefix web ci
           nix develop --command bash scripts/check.sh ci
           if git diff --quiet -- flake.lock uv.lock; then exit 0; fi
           if gh pr list --head chore/nix-python-updates --json number --jq 'length' | tr -d '\n' | grep -q '^1$'; then exit 0; fi

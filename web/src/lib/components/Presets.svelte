@@ -1,0 +1,570 @@
+<script lang="ts">
+  import { onMount, onDestroy } from "svelte";
+  import { Button } from "#lib/components/ui/button/index.ts";
+  import {
+    Api,
+    characterPath,
+    type Character,
+    type Style,
+    type Reference,
+  } from "#lib/api.ts";
+  import { AudioSession } from "#lib/audio.ts";
+  import ReferenceFiles from "./ReferenceFiles.svelte";
+  import type { WavUpload } from "#lib/references.ts";
+  let { api }: { api: Api } = $props();
+  let characters = $state<Character[]>([]);
+  let selected = $state<Character | null>(null);
+  let styles = $state<Style[]>([]);
+  let references = $state<Reference[]>([]);
+  let creating = $state(false);
+  let editing = $state(false);
+  let name = $state("");
+  let description = $state("");
+  let caption = $state("");
+  let defaultStyle = $state("");
+  let uploads = $state<WavUpload[]>([]);
+  let replacements = $state<WavUpload[]>([]);
+  let styleEdit = $state<string | null>(null);
+  let styleName = $state("");
+  let styleCaption = $state("");
+  let busy = $state(false);
+  let loading = $state(true);
+  let error = $state("");
+  let success = $state("");
+  let audioUrl = $state("");
+  let audioId = $state("");
+  let player = $state<HTMLAudioElement>();
+  let audioLoading = $state("");
+  const controller = new AbortController();
+  const audio = new AudioSession();
+  let selection = 0;
+  function report(e: unknown) {
+    if (!controller.signal.aborted)
+      error = e instanceof Error ? e.message : "操作に失敗しました。";
+  }
+  async function list() {
+    loading = true;
+    try {
+      const result = await api.json<Character[]>(
+        "/characters",
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) characters = result;
+    } catch (e) {
+      report(e);
+    } finally {
+      loading = false;
+    }
+  }
+  async function open(character: Character) {
+    const version = ++selection;
+    audio.clear();
+    audioUrl = "";
+    selected = character;
+    creating = false;
+    editing = false;
+    styleEdit = null;
+    error = "";
+    success = "";
+    loading = true;
+    styles = [];
+    references = [];
+    replacements = [];
+    try {
+      const path = characterPath(character.id);
+      const [newStyles, newReferences] = await Promise.all([
+        api.json<Style[]>(
+          `${path}/styles`,
+          "GET",
+          undefined,
+          controller.signal,
+        ),
+        api.json<Reference[]>(
+          `${path}/references`,
+          "GET",
+          undefined,
+          controller.signal,
+        ),
+      ]);
+      if (version === selection && !controller.signal.aborted) {
+        styles = newStyles;
+        references = newReferences;
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      if (version === selection) loading = false;
+    }
+  }
+  function create() {
+    selection++;
+    selected = null;
+    creating = true;
+    editing = false;
+    styleEdit = null;
+    name = "";
+    description = "";
+    caption = "";
+    uploads = [];
+    error = "";
+    success = "";
+    audio.clear();
+    audioUrl = "";
+  }
+  function edit() {
+    if (!selected) return;
+    name = selected.name;
+    description = selected.description;
+    defaultStyle = selected.default_style_id;
+    editing = true;
+  }
+  async function mutate(action: () => Promise<void>, message: string) {
+    busy = true;
+    error = "";
+    success = "";
+    try {
+      await action();
+      if (!controller.signal.aborted) success = message;
+    } catch (e) {
+      report(e);
+    } finally {
+      busy = false;
+    }
+  }
+  async function saveCharacter() {
+    await mutate(async () => {
+      if (creating) {
+        const character = await api.json<Character>(
+          "/characters",
+          "POST",
+          {
+            name,
+            description,
+            caption,
+            references: uploads.map((file) => ({
+              wav_base64: file.wav_base64,
+            })),
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        await list();
+        await open(character);
+      } else if (selected) {
+        const result = await api.json<Character>(
+          characterPath(selected.id),
+          "PATCH",
+          { name, description, default_style_id: defaultStyle },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        selected = result;
+        editing = false;
+        await list();
+      }
+    }, "キャラクターを保存しました。");
+  }
+  async function removeCharacter() {
+    if (!selected || !confirm(`「${selected.name}」を削除しますか？`)) return;
+    const id = selected.id;
+    await mutate(async () => {
+      await api.json(characterPath(id), "DELETE", undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      selection++;
+      selected = null;
+      audio.clear();
+      audioUrl = "";
+      await list();
+    }, "キャラクターを削除しました。");
+  }
+  function editStyle(style?: Style) {
+    styleEdit = style?.id || "";
+    styleName = style?.name || "";
+    styleCaption = style?.caption || "";
+  }
+  async function saveStyle() {
+    if (!selected) return;
+    const path = characterPath(selected.id);
+    await mutate(async () => {
+      await api.json(
+        `${path}/styles${styleEdit ? `/${encodeURIComponent(styleEdit)}` : ""}`,
+        styleEdit ? "PATCH" : "POST",
+        { name: styleName, caption: styleCaption },
+        controller.signal,
+      );
+      const result = await api.json<Style[]>(
+        `${path}/styles`,
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      styles = result;
+      styleEdit = null;
+    }, "スタイルを保存しました。");
+  }
+  async function removeStyle(style: Style) {
+    if (!selected || !confirm(`スタイル「${style.name}」を削除しますか？`))
+      return;
+    const path = characterPath(selected.id);
+    await mutate(async () => {
+      await api.json(
+        `${path}/styles/${encodeURIComponent(style.id)}`,
+        "DELETE",
+        undefined,
+        controller.signal,
+      );
+      const result = await api.json<Style[]>(
+        `${path}/styles`,
+        "GET",
+        undefined,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) styles = result;
+    }, "スタイルを削除しました。");
+  }
+  async function replace() {
+    if (
+      !selected ||
+      !confirm(
+        `「${selected.name}」の参照音声を選択した${replacements.length}本にすべて差し替えますか？`,
+      )
+    )
+      return;
+    const path = characterPath(selected.id);
+    await mutate(async () => {
+      const result = await api.json<Reference[]>(
+        `${path}/references`,
+        "PUT",
+        {
+          references: replacements.map((file) => ({
+            wav_base64: file.wav_base64,
+          })),
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      audio.clear();
+      audioUrl = "";
+      references = result;
+      replacements = [];
+    }, "参照音声を差し替えました。");
+  }
+  async function play(reference: Reference) {
+    audioLoading = reference.id;
+    error = "";
+    audioUrl = "";
+    try {
+      const url = await audio.load(api, reference.audio_url, () =>
+        player?.pause(),
+      );
+      if (url) {
+        audioUrl = url;
+        audioId = reference.id;
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      if (audioLoading === reference.id) audioLoading = "";
+    }
+  }
+  onMount(() => {
+    void list();
+  });
+  onDestroy(() => {
+    controller.abort();
+    audio.clear();
+  });
+</script>
+
+<div class="toolbar">
+  <div>
+    <h1>
+      {creating
+        ? "キャラクターを作成"
+        : selected
+          ? selected.name
+          : "キャラクター"}
+    </h1>
+    <p class="muted">声の個性と、話し方を整える。</p>
+  </div>
+  {#if selected || creating}
+    <Button
+      variant="outline"
+      disabled={busy}
+      onclick={() => {
+        selection++;
+        selected = null;
+        creating = false;
+        error = "";
+        success = "";
+        audio.clear();
+        audioUrl = "";
+      }}>一覧に戻る</Button
+    >
+  {:else}
+    <Button onclick={create}>新規作成</Button>
+  {/if}
+</div>
+{#if error}
+  <p class="error" role="alert">
+    {error}
+  </p>
+{/if}
+{#if success}
+  <p class="success" role="status">
+    {success}
+  </p>
+{/if}
+{#if creating || editing}
+  <section class="panel">
+    <h2>
+      {creating ? "声の基本情報" : "基本情報を編集"}
+    </h2>
+    <form
+      class="fields"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void saveCharacter();
+      }}
+    >
+      <label
+        >名前<input
+          bind:value={name}
+          required
+          maxlength="100"
+          disabled={busy}
+        />
+      </label>
+      <label
+        >説明<textarea bind:value={description} maxlength="2000" disabled={busy}
+        ></textarea>
+      </label>
+      {#if creating}
+        <label
+          >既定スタイルのcaption<textarea
+            bind:value={caption}
+            required
+            maxlength="2000"
+            disabled={busy}></textarea>
+        </label>
+        <ReferenceFiles bind:value={uploads} disabled={busy} />
+      {:else}
+        <label
+          >既定スタイル<select bind:value={defaultStyle} disabled={busy}>
+            {#each styles as style}
+              <option value={style.id}>
+                {style.name}
+              </option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+      <div class="actions">
+        <Button type="submit" disabled={busy || (creating && !uploads.length)}>
+          {busy ? "保存中…" : "保存"}
+        </Button>
+        <Button
+          variant="outline"
+          disabled={busy}
+          onclick={() => {
+            if (creating) creating = false;
+            editing = false;
+            error = "";
+          }}>キャンセル</Button
+        >
+      </div>
+    </form>
+  </section>
+{:else if selected}
+  <section class="panel">
+    <div class="toolbar">
+      <h2>基本情報</h2>
+      <Button variant="outline" onclick={edit} disabled={busy || loading}
+        >編集</Button
+      >
+    </div>
+    <p>
+      {selected.description || "説明はありません。"}
+    </p>
+    <p class="muted">
+      既定スタイル: {styles.find(
+        (style) => style.id === selected?.default_style_id,
+      )?.name || "読み込み中"}
+    </p>
+    <Button variant="destructive" onclick={removeCharacter} disabled={busy}
+      >「{selected.name}」を削除</Button
+    >
+  </section>
+{:else}
+  <section class="panel">
+    <div class="toolbar">
+      <h2>登録済みキャラクター</h2>
+      <Button variant="ghost" onclick={list} disabled={loading}>更新</Button>
+    </div>
+    {#if loading}
+      <p role="status">読み込み中…</p>
+    {:else if characters.length === 0}
+      <p class="empty">
+        キャラクターがありません。「新規作成」から声を登録してください。
+      </p>
+    {:else}
+      <div class="list">
+        {#each characters as character (character.id)}
+          <article class="row">
+            <h3>
+              <button
+                class="text-left text-[#245bcc] font-bold"
+                onclick={() => open(character)}
+              >
+                {character.name}
+              </button>
+            </h3>
+            <p class="muted">
+              {character.description || "説明はありません。"}
+            </p>
+          </article>
+        {/each}
+      </div>
+    {/if}
+  </section>
+{/if}
+{#if selected && !creating}
+  {#if loading}
+    <p role="status">スタイルと参照音声を読み込み中…</p>
+  {/if}
+  <section class="panel">
+    <div class="toolbar">
+      <div>
+        <h2>スタイル</h2>
+        <small
+          >既定スタイルは、別のスタイルを既定にするまで削除できません。</small
+        >
+      </div>
+      <Button
+        variant="outline"
+        onclick={() => editStyle()}
+        disabled={busy || loading || editing}>スタイルを追加</Button
+      >
+    </div>
+    {#if styleEdit !== null}
+      <form
+        class="fields"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void saveStyle();
+        }}
+      >
+        <label
+          >スタイル名<input
+            bind:value={styleName}
+            required
+            maxlength="100"
+            disabled={busy}
+          />
+        </label>
+        <label
+          >caption<textarea
+            bind:value={styleCaption}
+            required
+            maxlength="2000"
+            disabled={busy}></textarea>
+        </label>
+        <div class="actions">
+          <Button type="submit" disabled={busy}>
+            {busy ? "保存中…" : "保存"}
+          </Button>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onclick={() => (styleEdit = null)}>キャンセル</Button
+          >
+        </div>
+      </form>
+    {:else}
+      <div class="list">
+        {#each styles as style (style.id)}
+          <article class="row">
+            <h3>
+              {style.name}
+              {#if style.id === selected.default_style_id}
+                <span class="badge">既定</span>
+              {/if}
+            </h3>
+            <p>
+              {style.caption}
+            </p>
+            <div class="actions">
+              <Button
+                size="sm"
+                variant="outline"
+                onclick={() => editStyle(style)}
+                disabled={busy || editing}>編集</Button
+              >
+              <Button
+                size="sm"
+                variant="ghost"
+                onclick={() => removeStyle(style)}
+                disabled={busy ||
+                  editing ||
+                  style.id === selected.default_style_id}>削除</Button
+              >
+            </div>
+          </article>
+        {/each}
+      </div>
+    {/if}
+  </section>
+  <section class="panel">
+    <h2>参照音声</h2>
+    <p class="muted">
+      この声のもとになる音声です。差し替えは今後受け付ける生成に反映されます。
+    </p>
+    <div class="list">
+      {#each references as reference, i (reference.id)}
+        <div class="row">
+          <div class="toolbar">
+            <span>参照音声 {i + 1} </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onclick={() => play(reference)}
+              disabled={busy || audioLoading === reference.id}
+            >
+              {audioLoading === reference.id ? "取得中…" : "試聴"}
+            </Button>
+          </div>
+          {#if audioId === reference.id && audioUrl}
+            <audio
+              class="audio"
+              bind:this={player}
+              controls
+              autoplay
+              src={audioUrl}
+            >
+              <track kind="captions" />
+            </audio>
+          {/if}
+        </div>
+      {/each}
+    </div>
+    <hr class="section-divider" />
+    <h3>音声一式を差し替える</h3>
+    <ReferenceFiles bind:value={replacements} disabled={busy} />
+    <div class="actions">
+      <Button
+        onclick={replace}
+        disabled={busy || loading || !replacements.length}
+      >
+        {busy ? "保存中…" : "選択した音声一式に差し替え"}
+      </Button>
+      <Button
+        variant="outline"
+        disabled={busy || !replacements.length}
+        onclick={() => (replacements = [])}>キャンセル</Button
+      >
+    </div>
+  </section>
+{/if}

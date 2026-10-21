@@ -1,0 +1,165 @@
+package api
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type referenceInput struct {
+	WAV string `json:"wav_base64"`
+}
+type reference struct {
+	ID       string `json:"id"`
+	AudioURL string `json:"audio_url"`
+}
+
+func referenceID(path string) string { return strings.TrimSuffix(filepath.Base(path), ".wav") }
+func referenceList(c storedCharacter) []reference {
+	out := make([]reference, 0, len(c.Paths))
+	for _, path := range c.Paths {
+		rid := referenceID(path)
+		out = append(out, reference{rid, "/characters/" + c.ID + "/references/" + rid + "/audio"})
+	}
+	return out
+}
+func (s *Server) references(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.loadCharacter(r.PathValue("id"))
+	if err != nil {
+		fail(w, 404, "not_found")
+		return
+	}
+	reply(w, 200, referenceList(c))
+}
+func (s *Server) referenceAudio(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	c, err := s.loadCharacter(r.PathValue("id"))
+	if err != nil {
+		s.mu.Unlock()
+		fail(w, 404, "not_found")
+		return
+	}
+	var file *os.File
+	for _, path := range c.Paths {
+		if referenceID(path) == r.PathValue("reference") {
+			file, err = os.Open(path)
+			break
+		}
+	}
+	s.mu.Unlock()
+	if file == nil || err != nil {
+		fail(w, 404, "not_found")
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	http.ServeContent(w, r, "reference.wav", info.ModTime(), file)
+}
+
+// prepareReferences validates the complete set before writing any file. The caller
+// owns cleanup until its preset commit succeeds; existing files are never removed.
+func (s *Server) prepareReferences(refs []referenceInput) ([]string, int, string) {
+	if len(refs) < 1 || len(refs) > 4 {
+		return nil, 422, "invalid_reference"
+	}
+	data := make([][]byte, 0, len(refs))
+	total := 0
+	seconds := 0.0
+	for _, ref := range refs {
+		b, err := decodeWAV(ref.WAV)
+		if err != nil {
+			return nil, 422, "invalid_reference"
+		}
+		duration, _, _, err := wavInfo(b, true)
+		if err != nil {
+			return nil, 422, "invalid_reference"
+		}
+		total += len(b)
+		seconds += duration
+		if total > 16<<20 || seconds > 120 {
+			return nil, 422, "invalid_reference"
+		}
+		data = append(data, b)
+	}
+	paths := make([]string, 0, len(data))
+	for _, b := range data {
+		path := filepath.Join(s.cfg.DataDir, "references", id()+".wav")
+		paths = append(paths, path)
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			removeReferences(paths)
+			return nil, 500, "storage_error"
+		}
+	}
+	return paths, 0, ""
+}
+func removeReferences(paths []string) {
+	for _, path := range paths {
+		_ = os.Remove(path)
+	}
+}
+func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		References []referenceInput `json:"references"`
+	}
+	if !decode(w, r, &q) {
+		return
+	}
+	s.mu.Lock()
+	c, err := s.loadCharacter(r.PathValue("id"))
+	var style Style
+	if err == nil {
+		err = s.get("style", c.DefaultStyleID, &style)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		fail(w, 404, "not_found")
+		return
+	}
+	paths, status, code := s.prepareReferences(q.References)
+	if status != 0 {
+		fail(w, status, code)
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			removeReferences(paths)
+		}
+	}()
+	var validation struct {
+		TextTokens    *int `json:"text_tokens"`
+		CaptionTokens *int `json:"caption_tokens"`
+	}
+	status, err = s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, Seed: 42, References: paths}, &validation)
+	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
+		if status != 422 {
+			status = 503
+		}
+		fail(w, status, "worker_validation_failed")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Re-read after worker I/O so concurrent metadata edits are preserved and a
+	// deleted character cannot be recreated by the reference update.
+	c, err = s.loadCharacter(c.ID)
+	if err != nil {
+		fail(w, 404, "not_found")
+		return
+	}
+	c.Paths = paths
+	if err = s.put("character", c.ID, c); err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	committed = true
+	reply(w, 200, referenceList(c))
+}

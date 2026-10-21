@@ -1,8 +1,8 @@
 # Irodori Interface
 
-このMacで動かす、自分専用の日本語音声生成API。GoがEd25519認証・共有プリセット・SQLiteの生成キュー・音声配信とGCを担当し、Python常駐ワーカーがIrodori-TTSをMPSで実行する。
+このMacで動かす、日本語音声生成APIと共有プリセット管理Web UI。GoがEd25519認証・共有プリセット・SQLiteの生成キュー・音声配信とGCを担当し、Python常駐ワーカーがIrodori-TTSをMPSで実行する。
 
-[API契約](docs/api-contract.md)、[技術検証](docs/technical-validation.md)、[実装計画](docs/implementation-plan.md)、[運用と残課題](docs/operations.md)を参照。
+[API契約](docs/api-contract.md)、[技術検証](docs/technical-validation.md)、[実装計画](docs/implementation-plan.md)、[運用と残課題](docs/operations.md)、[Web UI計画](docs/web-ui-plan.md)を参照。
 
 ## 開発と起動
 
@@ -11,6 +11,7 @@ Nix導入済みのApple Silicon Macで実行する。Go/Python/uvとネイティ
 ```sh
 nix develop
 uv sync --locked
+npm --prefix web ci
 bash scripts/check.sh lint
 go test -race ./internal/auth
 go test -race ./internal/api
@@ -37,6 +38,27 @@ nix develop
 go run ./cmd/irodori serve --data-dir "$PWD/data" \
   --socket "$PWD/data/worker.sock" --authority 127.0.0.1:8080
 ```
+
+## Web UI
+
+`web/` は SvelteKit・shadcn-svelte・Tailwind CSS を使う管理画面。Node 24.21.0 / npm 11.19.0 は Nix 環境と合わせて固定する。APIとは別のCloudflare Workerへ配備する。
+
+```sh
+nix develop
+npm --prefix web ci
+cp web/.env.example web/.env
+npm --prefix web run dev
+```
+
+APIを `--authority localhost:8080 --cors-origins http://localhost:5173` で起動する（上のAPI単体例のauthorityから変更する）。登録済み鍵のIDとPKCS#8秘密鍵を画面で読み込み、キャラクター・スタイル・参照音声と生成済み音声を管理する。秘密鍵はブラウザーのlocalStorageへ保存され、API・Workerへ送信しない。保存する端末とブラウザープロファイルを限定する。Webからの生成操作は提供しない。
+
+```sh
+npm --prefix web run check
+npm --prefix web test
+npm --prefix web run build
+```
+
+テストはロジックのみ。配備時のオリジン・API設定と鍵削除は[運用手順](docs/operations.md)を参照。
 
 ## 鍵と呼び出し
 

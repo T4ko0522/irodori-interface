@@ -1,0 +1,87 @@
+import { signRequest, type Credential } from './auth';
+export type Character = { id: string; name: string; description: string; default_style_id: string };
+export type Style = { id: string; character_id: string; name: string; caption: string };
+export type Reference = { id: string; audio_url: string };
+export type Generation = {
+  id: string;
+  text: string;
+  character_name: string;
+  style_name: string;
+  completed_at: string;
+  expires_at: string;
+  downloadable: boolean;
+};
+export type GenerationPage = { items: Generation[]; next_cursor?: string };
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+  ) {
+    super(
+      status === 401
+        ? '認証に失敗しました。鍵ID・登録状態・端末の時刻を確認してください。'
+        : status === 404 || status === 410
+          ? '音声またはデータを取得できません。一覧を更新してください。'
+          : status === 409
+            ? '現在の状態では操作できません。既定スタイルなどの制約を確認してください。'
+            : `処理に失敗しました (${code})。`,
+    );
+  }
+}
+export class Api {
+  readonly origin: string;
+  constructor(
+    origin: string,
+    readonly credential: Credential,
+  ) {
+    const url = new URL(origin);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password
+    )
+      throw new Error('API接続先はHTTP(S)オリジンで指定してください。');
+    this.origin = url.origin;
+  }
+  async request(
+    path: string,
+    method = 'GET',
+    data?: unknown,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const url = new URL(path, this.origin);
+    if (url.origin !== this.origin) throw new Error('API接続先が一致しません。');
+    const body = data === undefined ? '' : JSON.stringify(data);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: await signRequest(this.credential, url, method, body),
+        ...(body ? { body } : {}),
+        signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error('APIに接続できません。ネットワークと接続設定を確認して再試行してください。');
+    }
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ code: 'unknown' }));
+      throw new ApiError(response.status, typeof error.code === 'string' ? error.code : 'unknown');
+    }
+    return response;
+  }
+  async json<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
+    const response = await this.request(path, method, data, signal);
+    return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
+  }
+}
+export const characterPath = (id: string) => `/characters/${encodeURIComponent(id)}`;
+export function canPlay(item: Generation, now = Date.now()): boolean {
+  return item.downloadable && Date.parse(item.expires_at) > now;
+}

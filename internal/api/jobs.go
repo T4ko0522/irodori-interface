@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -234,34 +235,45 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
 	}
-	// The preset snapshot owns immutable reference files. Validation may load a
-	// model, so do not hold the metadata mutex across the worker request.
-	s.mu.Unlock()
-	status, validationErr := s.worker(r.Context(), "/validate", in, &validation)
-	s.mu.Lock()
-	if s.replay(w, scope, key, digest) {
-		return
-	}
-	// Another request may have filled the queue while validation was running.
-	if err := s.db.QueryRow("SELECT count(*) FROM jobs WHERE state='queued'").Scan(&count); err != nil {
-		fail(w, 500, "storage_error")
-		return
-	}
-	if count >= s.cfg.QueueLimit {
-		fail(w, 429, "queue_full")
-		return
-	}
-	e = validationErr
-	if e != nil {
-		if status != 422 {
-			status = 503
+	// Validation happens outside the metadata lock. Revalidate if references
+	// changed before acceptance so jobs committed after a replacement use it.
+	for {
+		s.mu.Unlock()
+		status, validationErr := s.worker(r.Context(), "/validate", in, &validation)
+		s.mu.Lock()
+		if s.replay(w, scope, key, digest) {
+			return
 		}
-		fail(w, status, "worker_validation_failed")
-		return
-	}
-	if validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
-		fail(w, 503, "invalid_worker_response")
-		return
+		if err := s.db.QueryRow("SELECT count(*) FROM jobs WHERE state='queued'").Scan(&count); err != nil {
+			fail(w, 500, "storage_error")
+			return
+		}
+		if count >= s.cfg.QueueLimit {
+			fail(w, 429, "queue_full")
+			return
+		}
+		if validationErr != nil {
+			if status != 422 {
+				status = 503
+			}
+			fail(w, status, "worker_validation_failed")
+			return
+		}
+		if validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
+			fail(w, 503, "invalid_worker_response")
+			return
+		}
+		current, err := s.loadCharacter(c.ID)
+		if err != nil {
+			fail(w, 422, "invalid_character")
+			return
+		}
+		if slices.Equal(current.Paths, in.References) {
+			break
+		}
+		in.References = append([]string{}, current.Paths...)
+		validation.TextTokens = nil
+		validation.CaptionTokens = nil
 	}
 	now := s.now()
 	j := &Job{ID: id(), State: "queued", Text: q.Text, CharacterID: c.ID, CharacterName: c.Name, StyleID: st.ID, StyleName: st.Name, Model: q.Model, Steps: steps, Seed: seed, KeyID: scope, CreatedAt: now, Input: in}

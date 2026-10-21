@@ -59,7 +59,7 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 - 参照前処理とtoken検証が成功してから作成。作成時にcaptionから名前 `default` のスタイルを作り、`default_style_id` を設定する。
 - 応答は `id,name,description,default_style_id`。一覧は配列。スタイルは `id,character_id,name,caption`。
 - PATCHキャラクターは `name,description,default_style_id`、PATCHスタイルは `name,caption`。スタイル作成は `name,caption` 必須。
-- 参照素材は不変。変更する場合は新しいキャラクターを作る。所属が違う既定スタイルは422、既定スタイルの削除は409。
+- 参照素材は後述の一式置換で更新する。所属が違う既定スタイルは422、既定スタイルの削除は409。
 - 削除後も受付済みジョブはsnapshotで実行する。削除済みキャラクターの参照・特徴量キャッシュの自動回収は未実装。
 
 ## 生成
@@ -91,3 +91,28 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 成功時は完了から6時間、失敗・キャンセルも終了から6時間保持。期限到達時点で音声を拒否し、起動時・60秒ごとのGCで音声→記録の順に削除する。削除失敗は再試行する。開始済みのダウンロードはファイルを開いた時点の期限判定で続行する。
 
 一覧は `{"items":[...],"next_cursor":"..."}`。完了時刻降順、同時刻はID降順。limitは1〜100（既定20）。cursorは不透明としてそのまま渡す。期限切れもGC前なら含め、`downloadable:false` としaudio_urlを返さない。次ページ取得までにGCされる場合があり、一覧はsnapshotではない。
+
+## WebクライアントとCORS
+
+- `serve --cors-origins https://web.example.com,http://localhost:5173` で許可オリジンをカンマ区切り指定する。既定は空（CORS無効）。scheme・host・portの完全一致で判定し、ワイルドカード、パス付きURL、`null` は設定不可。
+- 許可メソッドは `GET, POST, PATCH, PUT, DELETE`。許可要求ヘッダーは `Content-Type, Content-Digest, Signature-Input, Signature, Idempotency-Key`。公開応答ヘッダーは `Location`。Cookieは使用せず、`Access-Control-Allow-Credentials` は付与しない。
+- 許可Originの有効なプリフライトは署名認証前に204を返す。未許可Origin・メソッド・ヘッダーのプリフライトは403。実要求は署名認証を必須とし、許可Originには認証失敗も含め `Access-Control-Allow-Origin` と `Vary: Origin` を返す。OriginなしのCLI要求は従来どおり処理する。
+- ブラウザーはPKCS#8 PEMのDERを `crypto.subtle.importKey("pkcs8", ..., "Ed25519", false, ["sign"])` で読み込む。本文は送信するUTF-8バイト列をSHA-256、base64はパディングあり標準base64とする。GET/DELETEも空本文のdigestを付与する。
+- `Signature-Input` は上記のコンポーネント順に従い、パラメータを `created;expires;nonce;keyid;alg` の順で構成する。時刻は整数秒、期限は作成から300秒、nonceは24乱数バイトのパディングなしbase64url。鍵IDとnonceの引用符・逆斜線を許可しない。
+- URLは `new URL` が生成する送信先の `host`、`pathname`、`search || "?"` を使う。本文がある場合は `Content-Type: application/json`。署名ベースをUTF-8にしてEd25519で署名し、`Signature: sig1=:BASE64:` を送る。リダイレクトは追従しない。
+
+## 参照音声
+
+すべて署名認証必須。参照IDは不透明として扱い、サーバーのパスを返さない。
+
+| 操作 | パス | 成功 |
+| --- | --- | --- |
+| 一覧 | `GET /characters/{id}/references` | 200、配列 |
+| 個別音声 | `GET /characters/{id}/references/{reference_id}/audio` | 200 audio/wav |
+| 一式置換 | `PUT /characters/{id}/references` | 200、新しい一覧 |
+
+一覧項目は `{"id":"OPAQUE_ID","audio_url":"/characters/CHARACTER_ID/references/OPAQUE_ID/audio"}`。作成時の入力順で返す。PUT本文は `{"references":[{"wav_base64":"BASE64_WAV"}]}`。省略・null・空配列は422。作成と同じWAV形式・件数・容量・時間制限を適用する。
+
+入力とワーカーによる参照前処理の検証、新規ファイル保存が成功してから参照先を一括更新する。不正WAVは422 `invalid_reference`、ワーカー検証は422または503 `worker_validation_failed`、保存・更新失敗は500 `storage_error`。失敗時は元の参照先を維持し、新規ファイルを片付ける。不存在のキャラクター・現在の一覧にない参照IDは404 `not_found`。
+
+同時更新は最後に確定した一式を採用する。成功した置換は参照IDも更新するため、以前の取得URLは404となる。受付済みジョブは受付時の参照ファイルを使い続け、新規ジョブは更新後の参照を使う。差し替え・キャラクター削除では元ファイルを削除せず、参照ファイルのGCは行わない。

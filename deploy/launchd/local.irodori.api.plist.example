@@ -18,6 +18,8 @@
 		<string>@DATA@/worker.sock</string>
 		<string>--authority</string>
 		<string>@AUTHORITY@</string>
+		<string>--cors-origins</string>
+		<string>@WEB_ORIGINS@</string>
 	</array>
 	<key>WorkingDirectory</key>
 	<string>@ROOT@</string>

@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | data/auth.sqlite | 公開鍵、失効情報、nonce | バックアップ対象。秘密鍵は含まない |
 | data/api.sqlite | プリセット、ジョブ、冪等性 | 生成入力を含む。アクセスを制限 |
-| data/references | 元の参照WAV | 再計算用。ジョブ完了まで削除しない |
+| data/references | 元の参照WAV | 再計算用。未使用素材も自動削除しない |
 | data/cache | revision・モデル・内容ハッシュで識別した特徴量 | 再生成可能 |
 | data/audio | 生成WAV | 完了から6時間で取得拒否、GCで削除 |
 | models/manifest.json | 固定HF snapshotへの絶対パス | 重みを準備したユーザー/環境で作成 |
@@ -31,7 +31,7 @@ uv run --locked --extra inference python scripts/smoke_api.py \
 
 ## 公開時に行う作業
 
-`deploy/launchd/*.plist.example` と `deploy/cloudflared.yml.example` は設定例。`@ROOT@`=リリース配置、`@DATA@`=永続データ、`@MODELS@`=manifestの場所、`@NIX@`= `command -v nix` の絶対パス、`@AUTHORITY@`=APIホスト名を実環境に置き換える。cloudflaredには別途実行ファイル・Tunnel設定・認証ファイルの絶対パスを指定する。
+`deploy/launchd/*.plist.example` と `deploy/cloudflared.yml.example` は設定例。`@ROOT@`=リリース配置、`@DATA@`=永続データ、`@MODELS@`=manifestの場所、`@NIX@`= `command -v nix` の絶対パス、`@AUTHORITY@`=APIホスト名、`@WEB_ORIGINS@`=許可するWebオリジンのカンマ区切り（Webを使わない場合は空文字）を実環境に置き換える。cloudflaredには別途実行ファイル・Tunnel設定・認証ファイルの絶対パスを指定する。
 
 - LaunchAgentのログ先data/logsを作り、ログのローテーションと空き容量監視を用意する。入力・音声・秘密鍵をログへ追加しない。
 - worker→API→Tunnelの順で手動起動し、モデルのvalidate、署名付き生成・取得、未認証拒否を確認する。
@@ -55,7 +55,25 @@ uv run --locked --extra inference python scripts/smoke_api.py \
 
 - 人間による日本語の聴取・音質判定は未実施。自動検査はWAVの形式・非空・有限値まで。
 - 外部公開ドメイン・Tunnel・DNS・ログイン後のLaunchAgent・別PC疎通は未設定/未検証。
-- remote CIの実行、必須チェック指定、Actionsの更新PR作成権限はpush後に確認する。今回pushは依頼されていない。
+- 必須チェック指定、Actionsの更新PR作成権限はリポジトリ設定で確認する。
 - 参照WAVと特徴量cacheの未使用判定・回収は未実装。削除済みキャラクターの素材も保持するため、容量管理が必要。ジョブや稼働プロセスが参照する素材を手動削除しない。
 - 長時間負荷、長文、サーバー上限の調整、モデル切り替え時のピークメモリ、OS再起動を伴う耐久確認は未実施。初期上限はAPI契約に記載した。
-- 実行中推論の即時中断、キャラクターの参照音声差し替え、ユーザー別分離は初期版に含めない。
+- 実行中推論の即時中断、ユーザー別分離は提供しない。
+
+## Web UIの開発・配備設定
+
+WebはAPIと別のCloudflare Workerへ配備する。以下は設定手順であり、実デプロイ・Tunnel・DNS設定は未実施。
+
+1. `nix develop`、`npm --prefix web ci` を実行する。
+2. `web/.env.example` を `web/.env` にコピーし、`PUBLIC_API_BASE_URL` をAPIの公開オリジン（例: `https://api.example.com`）にする。パス・query・認証情報は含めない。ビルド時にAPI接続先とCSPへ反映するため、変更時は再ビルドする。
+3. `PUBLIC_WEB_ORIGIN` にWebの公開オリジンを設定し、`web/wrangler.jsonc` のWorker名を決める。初回はWorkersの割当URLを使い、ドメイン決定後にCloudflareでカスタムドメインを設定する。
+4. APIに `--authority api.example.com --cors-origins https://irodori-web.example.workers.dev` を設定する。独自ドメインへ切り替える際は許可Webオリジンも置き換える。複数許可する場合はカンマ区切り。Tunnelは外部Hostを保持する。
+5. `npm --prefix web run check`、`npm --prefix web test`、`npm --prefix web run build` で検証する。配備の依頼を受けた際は、認証済みCloudflare環境で `cd web`、`npx wrangler deploy` を実行する。
+
+ローカルではAPIのauthorityを `localhost:8080`、CORSを `http://localhost:5173`、WebのAPI接続先を `http://localhost:8080` に揃える。ブラウザーのWeb CryptoにはHTTPSまたはlocalhostの安全なコンテキストが必要。
+
+設定画面で秘密鍵を差し替え、ブラウザー内の保存済み鍵を削除できる。削除はサーバーでの失効ではない。紛失・漏洩時は既存の `irodori keys revoke` を使う。認証失敗と通信失敗では保存済み鍵を自動削除しない。全有効鍵でプリセットと生成音声を共有する。
+
+参照音声の差し替え・キャラクター削除でも、受付済みジョブの参照ファイルを保持する。未使用参照のGCは提供せず、生成音声の6時間GCには含めない。
+
+Web拡張では、変更対象のGo 3パッケージをrace検出付きで検証し、ブラウザー用Web Crypto署名を実際のGo認証へ渡して互換性と改ざん・再利用・失効拒否を確認する。Webはロジックテスト、型検査、lint、整形、Workersビルドで検証する。UI・ブラウザーテストはユーザー指定により実施しない。公開環境での通信・人間による音質評価は未検証。

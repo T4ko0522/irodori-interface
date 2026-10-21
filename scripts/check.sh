@@ -10,6 +10,8 @@ case "${1:-}" in
     nixfmt --check flake.nix
     actionlint
     shellcheck scripts/check.sh
+    npm --prefix web run check
+    npm --prefix web run format:check
     ;;
   ci)
     if [[ "${CI:-}" != true ]]; then
@@ -20,6 +22,8 @@ case "${1:-}" in
     go test -race ./...
     uv run --locked pytest worker/tests tests
     go build -o bin/irodori ./cmd/irodori
+    npm --prefix web test
+    npm --prefix web run build
     ;;
   *)
     echo 'usage: scripts/check.sh lint | ci' >&2
