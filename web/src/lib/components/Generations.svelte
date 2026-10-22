@@ -7,6 +7,7 @@
     type Generation,
     type GenerationPage,
   } from "#lib/api.ts";
+  import Generate from "#lib/components/Generate.svelte";
   import { AudioSession } from "#lib/audio.ts";
   let { api }: { api: Api } = $props();
   let items = $state<Generation[]>([]);
@@ -20,7 +21,9 @@
   let player = $state<HTMLAudioElement>();
   const audio = new AudioSession();
   const controller = new AbortController();
+  let loadSequence = 0;
   async function load(more = false) {
+    const sequence = ++loadSequence;
     busy = true;
     error = "";
     try {
@@ -30,7 +33,7 @@
         undefined,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || sequence !== loadSequence) return;
       items = more
         ? [
             ...items,
@@ -41,11 +44,11 @@
         : page.items;
       cursor = page.next_cursor || "";
     } catch (e) {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted && sequence === loadSequence)
         error =
           e instanceof Error ? e.message : "音声一覧を取得できませんでした。";
     } finally {
-      busy = false;
+      if (sequence === loadSequence) busy = false;
     }
   }
   async function play(item: Generation) {
@@ -94,6 +97,12 @@
     {error}
   </p>
 {/if}
+<Generate
+  {api}
+  oncomplete={() => {
+    void load();
+  }}
+/>
 <section class="panel">
   <div class="list">
     {#each items as item (item.id)}

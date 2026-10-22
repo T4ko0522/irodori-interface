@@ -50,7 +50,7 @@ cp web/.env.example web/.env
 npm --prefix web run dev
 ```
 
-APIを `--authority localhost:8080 --cors-origins http://localhost:5173` で起動する（上のAPI単体例のauthorityから変更する）。登録済み鍵のIDとPKCS#8秘密鍵を画面で読み込み、キャラクター・スタイル・参照音声と生成済み音声を管理する。秘密鍵はブラウザーのlocalStorageへ保存され、API・Workerへ送信しない。保存する端末とブラウザープロファイルを限定する。Webからの生成操作は提供しない。
+APIを `--authority localhost:8080 --cors-origins http://localhost:5173` で起動する（上のAPI単体例のauthorityから変更する）。登録済み鍵のIDとPKCS#8秘密鍵を画面で読み込み、キャラクター・スタイル・参照音声と生成済み音声を管理する。「生成音声」画面ではキャラクター・スタイル・テキストを指定して音声生成をリクエストし、生成状態を確認できる。秘密鍵はブラウザーのlocalStorageへ保存され、API・Workerへ送信しない。保存する端末とブラウザープロファイルを限定する。
 
 ```sh
 npm --prefix web run check

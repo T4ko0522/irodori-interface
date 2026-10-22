@@ -132,7 +132,7 @@ npx wrangler deploy
 
 ビルドはWebのみを対象とする。認証済みなら`login`は省略できる。配備先アカウントを`whoami`で確認する。[Wrangler認証](https://developers.cloudflare.com/workers/wrangler/commands/general/)・[deploy](https://developers.cloudflare.com/workers/wrangler/commands/workers/)も参照。
 
-表示された公開URLが設定値と一致することを確認し、HTTPSでWebを開く。設定画面に登録済み鍵IDとPKCS#8秘密鍵を読み込み、一覧・参照音声・生成済み音声を確認する。Webから生成操作はできない。秘密鍵はブラウザーのlocalStorageへ保存されるため、利用端末とブラウザープロファイルを限定する。
+表示された公開URLが設定値と一致することを確認し、HTTPSでWebを開く。設定画面に登録済み鍵IDとPKCS#8秘密鍵を読み込み、一覧・参照音声・生成済み音声を確認する。「生成音声」画面から音声生成をリクエストし、生成状態を確認できる。秘密鍵はブラウザーのlocalStorageへ保存されるため、利用端末とブラウザープロファイルを限定する。
 
 独自ドメインを使う場合はCloudflareでWorkerのカスタムドメインを設定し、`PUBLIC_WEB_ORIGIN`とAPIの`--cors-origins`を更新してWebを再ビルド・再配備、APIを再起動する。
 

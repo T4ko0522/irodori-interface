@@ -51,15 +51,18 @@ export class Api {
     method = 'GET',
     data?: unknown,
     signal?: AbortSignal,
+    options?: { idempotencyKey?: string },
   ): Promise<Response> {
     const url = new URL(path, this.origin);
     if (url.origin !== this.origin) throw new Error('API接続先が一致しません。');
     const body = data instanceof Blob ? data : data === undefined ? '' : JSON.stringify(data);
+    const headers = await signRequest(this.credential, url, method, body);
+    if (options?.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey);
     let response: Response;
     try {
       response = await fetch(url, {
         method,
-        headers: await signRequest(this.credential, url, method, body),
+        headers,
         ...(body ? { body } : {}),
         signal,
         cache: 'no-store',
@@ -76,8 +79,14 @@ export class Api {
     }
     return response;
   }
-  async json<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
-    const response = await this.request(path, method, data, signal);
+  async json<T>(
+    path: string,
+    method = 'GET',
+    data?: unknown,
+    signal?: AbortSignal,
+    options?: { idempotencyKey?: string },
+  ): Promise<T> {
+    const response = await this.request(path, method, data, signal, options);
     return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
   }
 }
