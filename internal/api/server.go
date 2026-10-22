@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/T4ko0522/irodori-interface/internal/auth"
 	"github.com/T4ko0522/irodori-interface/internal/limits"
 )
 
@@ -26,6 +27,7 @@ type Config struct {
 	QueueLimit   int
 	Now          func() time.Time
 	KeyID        func(context.Context) string
+	Role         func(context.Context) auth.Role
 }
 type Server struct {
 	cfg    Config
@@ -54,6 +56,9 @@ func Open(c Config) (*Server, error) {
 	}
 	if c.QueueLimit <= 0 {
 		c.QueueLimit = 16
+	}
+	if c.Role == nil {
+		c.Role = func(context.Context) auth.Role { return auth.RoleAdmin }
 	}
 	if c.KeyID == nil {
 		c.KeyID = func(context.Context) string { return "" }
@@ -179,26 +184,27 @@ func valid(s string, min, max int) bool {
 }
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /characters", s.characters)
-	m.HandleFunc("POST /characters", s.createCharacter)
-	m.HandleFunc("GET /characters/{id}", s.character)
-	m.HandleFunc("PATCH /characters/{id}", s.patchCharacter)
-	m.HandleFunc("DELETE /characters/{id}", s.deleteCharacter)
-	m.HandleFunc("GET /characters/{id}/references", s.references)
-	m.HandleFunc("PUT /characters/{id}/references", s.replaceReferences)
-	m.HandleFunc("DELETE /characters/{id}/references/{reference}", s.deleteReference)
-	m.HandleFunc("PATCH /characters/{id}/references/{reference}", s.trimReference)
-	m.HandleFunc("GET /characters/{id}/references/{reference}/audio", s.referenceAudio)
-	m.HandleFunc("GET /characters/{id}/styles", s.styles)
-	m.HandleFunc("POST /characters/{id}/styles", s.createStyle)
-	m.HandleFunc("GET /characters/{id}/styles/{style}", s.style)
-	m.HandleFunc("PATCH /characters/{id}/styles/{style}", s.patchStyle)
-	m.HandleFunc("DELETE /characters/{id}/styles/{style}", s.deleteStyle)
-	m.HandleFunc("POST /generations", s.createGeneration)
-	m.HandleFunc("GET /generations", s.listGenerations)
-	m.HandleFunc("GET /generations/{id}", s.generation)
-	m.HandleFunc("GET /generations/{id}/audio", s.audio)
-	m.HandleFunc("POST /generations/{id}/cancellations", s.cancel)
+	m.HandleFunc("GET /me", s.authorize(s.me, true))
+	m.HandleFunc("GET /characters", s.authorize(s.characters, true))
+	m.HandleFunc("POST /characters", s.authorize(s.createCharacter, false))
+	m.HandleFunc("GET /characters/{id}", s.authorize(s.character, true))
+	m.HandleFunc("PATCH /characters/{id}", s.authorize(s.patchCharacter, false))
+	m.HandleFunc("DELETE /characters/{id}", s.authorize(s.deleteCharacter, false))
+	m.HandleFunc("GET /characters/{id}/references", s.authorize(s.references, false))
+	m.HandleFunc("PUT /characters/{id}/references", s.authorize(s.replaceReferences, false))
+	m.HandleFunc("DELETE /characters/{id}/references/{reference}", s.authorize(s.deleteReference, false))
+	m.HandleFunc("PATCH /characters/{id}/references/{reference}", s.authorize(s.trimReference, false))
+	m.HandleFunc("GET /characters/{id}/references/{reference}/audio", s.authorize(s.referenceAudio, false))
+	m.HandleFunc("GET /characters/{id}/styles", s.authorize(s.styles, true))
+	m.HandleFunc("POST /characters/{id}/styles", s.authorize(s.createStyle, false))
+	m.HandleFunc("GET /characters/{id}/styles/{style}", s.authorize(s.style, true))
+	m.HandleFunc("PATCH /characters/{id}/styles/{style}", s.authorize(s.patchStyle, false))
+	m.HandleFunc("DELETE /characters/{id}/styles/{style}", s.authorize(s.deleteStyle, false))
+	m.HandleFunc("POST /generations", s.authorize(s.createGeneration, true))
+	m.HandleFunc("GET /generations", s.authorize(s.listGenerations, true))
+	m.HandleFunc("GET /generations/{id}", s.authorize(s.generation, true))
+	m.HandleFunc("GET /generations/{id}/audio", s.authorize(s.audio, true))
+	m.HandleFunc("POST /generations/{id}/cancellations", s.authorize(s.cancel, false))
 	return m
 }
 func (s *Server) characters(w http.ResponseWriter, r *http.Request) {
@@ -504,4 +510,25 @@ func (s *Server) deleteStyle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// authorize grants generation keys only explicitly selected routes.
+func (s *Server) authorize(next http.HandlerFunc, generationAllowed bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		role := s.cfg.Role(r.Context())
+		if !role.Valid() || (role == auth.RoleGeneration && (!generationAllowed || s.cfg.KeyID(r.Context()) == "")) {
+			fail(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		next(w, r)
+	}
+}
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	reply(w, http.StatusOK, struct {
+		KeyID string    `json:"key_id"`
+		Role  auth.Role `json:"role"`
+	}{s.cfg.KeyID(r.Context()), s.cfg.Role(r.Context())})
+}
+func (s *Server) canReadJob(r *http.Request, j *Job) bool {
+	return s.cfg.Role(r.Context()) == auth.RoleAdmin || (j.KeyID != "" && j.KeyID == s.cfg.KeyID(r.Context()))
 }

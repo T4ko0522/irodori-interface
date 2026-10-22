@@ -27,11 +27,23 @@ const MaxBody = limits.RequestBodyBytes
 var ErrUnauthorized = errors.New("invalid authentication")
 
 type callerKey struct{}
+type roleKey struct{}
+
+type Role string
+
+const (
+	RoleAdmin      Role = "admin"
+	RoleGeneration Role = "generation"
+)
+
+func (r Role) Valid() bool             { return r == RoleAdmin || r == RoleGeneration }
+func KeyRole(ctx context.Context) Role { role, _ := ctx.Value(roleKey{}).(Role); return role }
 
 func KeyID(ctx context.Context) string { s, _ := ctx.Value(callerKey{}).(string); return s }
 
 type Key struct {
 	ID      string `json:"id"`
+	Role    Role   `json:"role"`
 	Name    string `json:"name"`
 	Revoked bool   `json:"revoked"`
 }
@@ -58,14 +70,49 @@ func Open(path, authority string, now func() time.Time) (*Authenticator, error) 
 		db.Close()
 		return nil, err
 	}
+	// Upgrade databases created before key roles were introduced.
+	rows, err := db.Query("PRAGMA table_info(keys)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	hasRole := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var defaultValue any
+		if err = rows.Scan(&cid, &name, &kind, &notnull, &defaultValue, &pk); err != nil {
+			break
+		}
+		if name == "role" {
+			hasRole = true
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err == nil && !hasRole {
+		_, err = db.Exec("ALTER TABLE keys ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Authenticator{db, authority, now}, nil
 }
 func (a *Authenticator) Close() error { return a.db.Close() }
 func (a *Authenticator) Add(id, name string, pub ed25519.PublicKey) error {
+	return a.AddWithRole(id, name, pub, RoleAdmin)
+}
+func (a *Authenticator) AddWithRole(id, name string, pub ed25519.PublicKey, role Role) error {
+	if !role.Valid() {
+		return errors.New("role must be admin or generation")
+	}
 	if !visible(id, 1, 100) || strings.ContainsAny(id, `"\`) || len(name) < 1 || len(name) > 100 || len(pub) != ed25519.PublicKeySize {
 		return errors.New("invalid key ID, name or Ed25519 public key")
 	}
-	_, err := a.db.Exec("INSERT INTO keys(id,name,public) VALUES(?,?,?)", id, name, []byte(pub))
+	_, err := a.db.Exec("INSERT INTO keys(id,name,public,role) VALUES(?,?,?,?)", id, name, []byte(pub), role)
 	return err
 }
 func (a *Authenticator) Revoke(id string) error {
@@ -80,7 +127,7 @@ func (a *Authenticator) Revoke(id string) error {
 	return nil
 }
 func (a *Authenticator) Keys() ([]Key, error) {
-	rows, err := a.db.Query("SELECT id,name,revoked FROM keys ORDER BY id")
+	rows, err := a.db.Query("SELECT id,name,revoked,role FROM keys ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +135,7 @@ func (a *Authenticator) Keys() ([]Key, error) {
 	out := []Key{}
 	for rows.Next() {
 		var k Key
-		if err := rows.Scan(&k.ID, &k.Name, &k.Revoked); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.Revoked, &k.Role); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -290,6 +337,13 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		id, err := a.verify(r, body)
+		var role Role
+		if err == nil {
+			err = a.db.QueryRow("SELECT role FROM keys WHERE id=? AND revoked=0", id).Scan(&role)
+			if !role.Valid() {
+				err = ErrUnauthorized
+			}
+		}
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(401)
@@ -297,6 +351,8 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, id)))
+		ctx := context.WithValue(r.Context(), callerKey{}, id)
+		ctx = context.WithValue(ctx, roleKey{}, role)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

@@ -340,7 +340,7 @@ func (s *Server) generation(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, e := s.job(r.PathValue("id"))
-	if e != nil {
+	if e != nil || !s.canReadJob(r, j) {
 		fail(w, 404, "not_found")
 		return
 	}
@@ -378,7 +378,7 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	j, e := s.job(r.PathValue("id"))
-	if e != nil {
+	if e != nil || !s.canReadJob(r, j) {
 		s.mu.Unlock()
 		fail(w, 404, "not_found")
 		return
@@ -450,7 +450,7 @@ func (s *Server) listGenerations(w http.ResponseWriter, r *http.Request) {
 	}
 	all := []*Job{}
 	for _, j := range jobs {
-		if j.State == "succeeded" && j.CompletedAt != nil {
+		if s.canReadJob(r, j) && j.State == "succeeded" && j.CompletedAt != nil {
 			if _, e := os.Stat(s.audioPath(j.ID)); e == nil {
 				all = append(all, j)
 			}

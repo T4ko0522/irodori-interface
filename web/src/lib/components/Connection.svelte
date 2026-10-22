@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
-  import type { Credential } from "#lib/auth.ts";
   import { KeySession } from "#lib/key-session.ts";
   import { Api } from "#lib/api.ts";
   let {
@@ -16,7 +15,7 @@
     webOrigin: string;
     current: string;
     saved: boolean;
-    onconnect: (key: Credential) => void;
+    onconnect: (api: Api) => void;
     onforget: () => void;
   } = $props();
   let id = $state("");
@@ -25,6 +24,7 @@
   let error = $state("");
   let success = $state("");
   let generation = 0;
+  let verifiedApi: Api | null = null;
   const session = new KeySession(
     {
       getItem: (k) => localStorage.getItem(k),
@@ -32,17 +32,14 @@
       removeItem: (k) => localStorage.removeItem(k),
     },
     async (key, signal) => {
-      await new Api(apiOrigin, key).json(
-        "/characters",
-        "GET",
-        undefined,
-        signal,
-      );
+      const connected = await Api.connect(apiOrigin, key, signal);
+      if (!signal.aborted) verifiedApi = connected;
     },
   );
   function cancel() {
     generation++;
     session.cancel();
+    verifiedApi = null;
     busy = false;
     id = "";
     pem = "";
@@ -56,8 +53,8 @@
     const version = ++generation;
     try {
       const key = await session.connect(id, pem);
-      if (version !== generation || !key) return;
-      onconnect(key);
+      if (version !== generation || !key || !verifiedApi) return;
+      onconnect(verifiedApi);
       pem = "";
       success = "接続を確認し、鍵を保存しました。";
     } catch (e) {

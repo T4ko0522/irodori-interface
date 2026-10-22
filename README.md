@@ -85,6 +85,16 @@ go run ./cmd/irodori request --url http://127.0.0.1:8080/generations \
   --key-id laptop --private /tmp/irodori-private.pem
 ```
 
+鍵の権限は `keys add --role admin|generation` で指定する（省略時は `admin`、既存鍵も `admin`）。音声生成専用の鍵は次のように登録する。
+
+```sh
+go run ./cmd/irodori keygen --private /tmp/irodori-generator-private.pem --public /tmp/irodori-generator-public.pem
+go run ./cmd/irodori keys add --data-dir "$PWD/data" \
+  --id generator --name Generator --public /tmp/irodori-generator-public.pem --role generation
+```
+
+`generation` は音声生成とその鍵の生成状態・完成音声の取得、キャラクター・スタイルの参照を許可する。プリセットの変更・参照音声の取得・キャンセルはできない。`admin` は全員の生成音声と生成元の鍵IDを確認できる。Web UIも権限に合わせて編集操作を表示する。
+
 同じCLIでstatus_urlをポーリングし、成功後audio_urlを `--output /tmp/generated.wav` で取得する。失効は `keys revoke --data-dir ... --id laptop`。公開時のauthorityはドメインに合わせる。
 
 ## 依存とCI

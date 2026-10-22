@@ -1,6 +1,6 @@
 # API 契約
 
-初期版の呼び出し元は管理CLIまたは自作クライアント。全有効鍵で全リソースを共有する。以下の初期上限を採用した。負荷試験・聴取を踏まえた調整は今後の判断事項とする。
+呼び出し元は管理CLI、Web UIまたは自作クライアント。鍵の権限で操作と生成音声の閲覧範囲を制限する。以下の初期上限を採用した。負荷試験・聴取を踏まえた調整は今後の判断事項とする。
 
 ## 共通
 
@@ -8,7 +8,7 @@
 - JSONはUTF-8 / snake_case。JSON操作では `Content-Type: application/json` を送る。未知フィールド、複数JSON値を拒否する。整数型に復号できない数値（seedのint64表現範囲超過を含む）は400、型の範囲内での値制約違反は422。PATCHの省略・nullは変更なし。
 - 時刻はUTCのRFC3339。IDはサーバー生成の不透明文字列。
 - エラーは `{"code":"invalid_steps","message":"invalid_steps"}`。messageを分岐に使わない。
-- 主な失敗: 400=JSON・cursor・冪等キー不正、401=認証、404=不存在、409=状態・冪等性競合、410=期限切れ、422=入力制約、429=待機キュー満杯、503=ワーカー使用不可、500=永続化失敗。
+- 主な失敗: 400=JSON・cursor・冪等キー不正、401=認証、403=権限不足、404=不存在、409=状態・冪等性競合、410=期限切れ、422=入力制約、429=待機キュー満杯、503=ワーカー使用不可、500=永続化失敗。
 - 正常応答も含め `Cache-Control: no-store`。音声にも同じ認証を適用する。
 - 本文は最大667,666,668バイト（Base64化とJSONの分を含む）。参照音声合計は復号後500 MB（500,000,000バイト）。テキスト等を通常ログへ記録しない。
 
@@ -38,6 +38,22 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 - nonceは22〜128文字の可視ASCII。CLIは192 bit乱数を使用する。同じ鍵のnonceは有効期限まで原子的に一度だけ受理する。
 - 複数値の署名関連ヘッダー、非canonical表現、未知鍵・失効鍵は拒否。鍵IDは1〜100文字の可視ASCIIで引用符・逆斜線不可。
 - 鍵管理はローカルCLIのみ。秘密鍵は呼び出し元に置く。CLIはPKCS8秘密鍵 / PKIX公開鍵のPEMを使用する。
+
+## 鍵の権限
+
+鍵のroleは `admin`（管理用）または `generation`（音声生成専用）。既存の鍵は `admin` に移行する。ローカルCLIの `keys add --role generation` で生成専用鍵を登録でき、role省略時は `admin`。`keys list` はroleも返す。
+
+`GET /me` は署名認証した鍵の `{"key_id":"laptop","role":"admin"}` を200で返す。
+
+| 操作 | admin | generation |
+| --- | --- | --- |
+| キャラクター・スタイルの一覧と詳細 | 可 | 可 |
+| プリセットの作成・変更・削除、参照音声の一覧と取得 | 可 | 不可 |
+| 音声生成のリクエスト | 可 | 可 |
+| 生成音声の一覧・状態・音声取得 | 全鍵の生成 | 自分の鍵による生成のみ |
+| 待機中キャンセル | 可 | 不可 |
+
+権限のない操作は403 `forbidden`。生成専用鍵による他鍵の生成ジョブの状態・音声取得は404 `not_found` とし、存在を明かさない。管理用鍵は全鍵の生成情報と生成元の `key_id` を取得できる。
 
 ## プリセット
 
@@ -86,11 +102,11 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 
 状態遷移は `queued → running → succeeded/failed` または `queued → cancelled`。再起動時はqueuedを復旧し、runningは `interrupted` のfailedとする。実行中キャンセルは対応しない。
 
-ジョブ表現には `id,state,text,character_id,character_name,style_id,style_name,model,steps,seed,key_id,created_at,completed_at?,expires_at?,error_code?,downloadable,status_url,audio_url?` がある。共有リソースなので全有効鍵がtextを含む同じ情報を読める。
+ジョブ表現には `id,state,text,character_id,character_name,style_id,style_name,model,steps,seed,key_id,created_at,completed_at?,expires_at?,error_code?,downloadable,status_url,audio_url?` がある。管理用鍵は全ジョブ、生成専用鍵は自分の鍵によるジョブだけをtextと生成元のkey_idを含めて読める。
 
 成功時は完了から6時間、失敗・キャンセルも終了から6時間保持。期限到達時点で音声を拒否し、起動時・60秒ごとのGCで音声→記録の順に削除する。削除失敗は再試行する。開始済みのダウンロードはファイルを開いた時点の期限判定で続行する。
 
-一覧は `{"items":[...],"next_cursor":"..."}`。完了時刻降順、同時刻はID降順。limitは1〜100（既定20）。cursorは不透明としてそのまま渡す。期限切れもGC前なら含め、`downloadable:false` としaudio_urlを返さない。次ページ取得までにGCされる場合があり、一覧はsnapshotではない。
+一覧は `{"items":[...],"next_cursor":"..."}`。鍵の閲覧範囲で絞り込んだ後、完了時刻降順、同時刻はID降順。limitは1〜100（既定20）。cursorは不透明としてそのまま渡す。期限切れもGC前なら含め、`downloadable:false` としaudio_urlを返さない。次ページ取得までにGCされる場合があり、一覧はsnapshotではない。
 
 ## WebクライアントとCORS
 
@@ -103,7 +119,7 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 
 ## 参照音声
 
-すべて署名認証必須。参照IDは不透明として扱い、サーバーのパスを返さない。
+すべて管理用鍵の署名認証必須。参照IDは不透明として扱い、サーバーのパスを返さない。
 
 | 操作 | パス | 成功 |
 | --- | --- | --- |

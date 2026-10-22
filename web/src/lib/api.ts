@@ -2,8 +2,10 @@ import { signRequest, type Credential } from './auth';
 export type Character = { id: string; name: string; description: string; default_style_id: string };
 export type Style = { id: string; character_id: string; name: string; caption: string };
 export type Reference = { id: string; audio_url: string };
+export type KeyRole = 'admin' | 'generation';
 export type Generation = {
   id: string;
+  key_id: string;
   text: string;
   character_name: string;
   style_name: string;
@@ -24,16 +26,38 @@ export class ApiError extends Error {
           ? '参照音声が変更されました。一覧を開き直して再試行してください。'
           : status === 401
             ? '認証に失敗しました。鍵ID・登録状態・端末の時刻を確認してください。'
-            : status === 404 || status === 410
-              ? '音声またはデータを取得できません。一覧を更新してください。'
-              : status === 409
-                ? '現在の状態では操作できません。既定スタイルなどの制約を確認してください。'
-                : `処理に失敗しました (${code})。`,
+            : status === 403
+              ? 'この鍵には操作する権限がありません。'
+              : status === 404 || status === 410
+                ? '音声またはデータを取得できません。一覧を更新してください。'
+                : status === 409
+                  ? '現在の状態では操作できません。既定スタイルなどの制約を確認してください。'
+                  : `処理に失敗しました (${code})。`,
     );
   }
 }
 export class Api {
   readonly origin: string;
+  private connectedRole: KeyRole = 'generation';
+  get role(): KeyRole {
+    return this.connectedRole;
+  }
+  static async connect(origin: string, credential: Credential, signal?: AbortSignal): Promise<Api> {
+    const api = new Api(origin, credential);
+    const identity = await api.json<unknown>('/me', 'GET', undefined, signal);
+    if (
+      !identity ||
+      typeof identity !== 'object' ||
+      !('key_id' in identity) ||
+      identity.key_id !== credential.id ||
+      !('role' in identity) ||
+      (identity.role !== 'admin' && identity.role !== 'generation')
+    ) {
+      throw new Error('鍵の権限を確認できません。接続先と鍵を確認してください。');
+    }
+    api.connectedRole = identity.role;
+    return api;
+  }
   constructor(
     origin: string,
     readonly credential: Credential,

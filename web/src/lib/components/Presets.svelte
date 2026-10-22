@@ -17,6 +17,7 @@
     api,
     onbusychange,
   }: { api: Api; onbusychange?: (busy: boolean) => void } = $props();
+  const canManage = $derived(api.role === "admin");
   let referenceEdit = $state<Reference | null>(null);
   $effect(() => {
     onbusychange?.(busy);
@@ -91,12 +92,14 @@
           undefined,
           controller.signal,
         ),
-        api.json<Reference[]>(
-          `${path}/references`,
-          "GET",
-          undefined,
-          controller.signal,
-        ),
+        canManage
+          ? api.json<Reference[]>(
+              `${path}/references`,
+              "GET",
+              undefined,
+              controller.signal,
+            )
+          : Promise.resolve([]),
       ]);
       if (version === selection && !controller.signal.aborted) {
         styles = newStyles;
@@ -365,10 +368,15 @@
         audioUrl = "";
       }}>一覧に戻る</Button
     >
-  {:else}
+  {:else if canManage}
     <Button onclick={create}>新規作成</Button>
   {/if}
 </div>
+{#if !canManage}
+  <p class="muted">
+    音声生成専用の鍵で接続しています。キャラクターとスタイルは閲覧のみ可能です。
+  </p>
+{/if}
 {#if error}
   <p class="error" role="alert">
     {error}
@@ -379,7 +387,7 @@
     {success}
   </p>
 {/if}
-{#if creating || editing}
+{#if canManage && (creating || editing)}
   <section class="panel">
     <h2>
       {creating ? "声の基本情報" : "基本情報を編集"}
@@ -443,9 +451,11 @@
   <section class="panel">
     <div class="toolbar">
       <h2>基本情報</h2>
-      <Button variant="outline" onclick={edit} disabled={busy || loading}
-        >編集</Button
-      >
+      {#if canManage}<Button
+          variant="outline"
+          onclick={edit}
+          disabled={busy || loading}>編集</Button
+        >{/if}
     </div>
     <p>
       {selected.description || "説明はありません。"}
@@ -455,9 +465,11 @@
         (style) => style.id === selected?.default_style_id,
       )?.name || "読み込み中"}
     </p>
-    <Button variant="destructive" onclick={removeCharacter} disabled={busy}
-      >「{selected.name}」を削除</Button
-    >
+    {#if canManage}<Button
+        variant="destructive"
+        onclick={removeCharacter}
+        disabled={busy}>「{selected.name}」を削除</Button
+      >{/if}
   </section>
 {:else}
   <section class="panel">
@@ -469,7 +481,9 @@
       <p role="status">読み込み中…</p>
     {:else if characters.length === 0}
       <p class="empty">
-        キャラクターがありません。「新規作成」から声を登録してください。
+        {canManage
+          ? "キャラクターがありません。「新規作成」から声を登録してください。"
+          : "キャラクターがありません。管理者に登録を依頼してください。"}
       </p>
     {:else}
       <div class="list">
@@ -494,23 +508,25 @@
 {/if}
 {#if selected && !creating}
   {#if loading}
-    <p role="status">スタイルと参照音声を読み込み中…</p>
+    <p role="status">
+      {canManage ? "スタイルと参照音声を読み込み中…" : "スタイルを読み込み中…"}
+    </p>
   {/if}
   <section class="panel">
     <div class="toolbar">
       <div>
         <h2>スタイル</h2>
-        <small
-          >既定スタイルは、別のスタイルを既定にするまで削除できません。</small
-        >
+        {#if canManage}<small
+            >既定スタイルは、別のスタイルを既定にするまで削除できません。</small
+          >{/if}
       </div>
-      <Button
-        variant="outline"
-        onclick={() => editStyle()}
-        disabled={busy || loading || editing}>スタイルを追加</Button
-      >
+      {#if canManage}<Button
+          variant="outline"
+          onclick={() => editStyle()}
+          disabled={busy || loading || editing}>スタイルを追加</Button
+        >{/if}
     </div>
-    {#if styleEdit !== null}
+    {#if canManage && styleEdit !== null}
       <form
         class="fields"
         onsubmit={(e) => {
@@ -557,111 +573,111 @@
             <p>
               {style.caption}
             </p>
-            <div class="actions">
-              <Button
-                size="sm"
-                variant="outline"
-                onclick={() => editStyle(style)}
-                disabled={busy || editing}>編集</Button
-              >
-              <Button
-                size="sm"
-                variant="ghost"
-                onclick={() => removeStyle(style)}
-                disabled={busy ||
-                  editing ||
-                  style.id === selected.default_style_id}>削除</Button
-              >
-            </div>
+            {#if canManage}<div class="actions">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onclick={() => editStyle(style)}
+                  disabled={busy || editing}>編集</Button
+                >
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onclick={() => removeStyle(style)}
+                  disabled={busy ||
+                    editing ||
+                    style.id === selected.default_style_id}>削除</Button
+                >
+              </div>{/if}
           </article>
         {/each}
       </div>
     {/if}
   </section>
-  <section class="panel">
-    <h2>参照音声</h2>
-    <p class="muted">
-      この声のもとになる音声です。変更は今後受け付ける生成に反映されます。参照音声は最低1本必要です。
-    </p>
-    <div class="list">
-      {#each references as reference, i (reference.id)}
-        <div class="row">
-          <div class="toolbar">
-            <span>参照音声 {i + 1} </span>
-            <div class="flex gap-2 flex-wrap">
-              <Button
-                size="sm"
-                variant="outline"
-                onclick={() => play(reference)}
-                disabled={busy ||
-                  referenceEdit !== null ||
-                  audioLoading === reference.id}
-              >
-                {audioLoading === reference.id ? "取得中…" : "試聴"}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onclick={() => editReference(reference)}
-                disabled={busy || loading || referenceEdit !== null}
-                >トリミング</Button
-              >
-              <Button
-                size="sm"
-                variant="ghost"
-                onclick={() => removeReference(reference, i)}
-                disabled={busy ||
-                  loading ||
-                  referenceEdit !== null ||
-                  references.length <= 1}>削除</Button
-              >
+  {#if canManage}<section class="panel">
+      <h2>参照音声</h2>
+      <p class="muted">
+        この声のもとになる音声です。変更は今後受け付ける生成に反映されます。参照音声は最低1本必要です。
+      </p>
+      <div class="list">
+        {#each references as reference, i (reference.id)}
+          <div class="row">
+            <div class="toolbar">
+              <span>参照音声 {i + 1} </span>
+              <div class="flex gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onclick={() => play(reference)}
+                  disabled={busy ||
+                    referenceEdit !== null ||
+                    audioLoading === reference.id}
+                >
+                  {audioLoading === reference.id ? "取得中…" : "試聴"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onclick={() => editReference(reference)}
+                  disabled={busy || loading || referenceEdit !== null}
+                  >トリミング</Button
+                >
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onclick={() => removeReference(reference, i)}
+                  disabled={busy ||
+                    loading ||
+                    referenceEdit !== null ||
+                    references.length <= 1}>削除</Button
+                >
+              </div>
             </div>
+            {#if referenceEdit?.id === reference.id}
+              {#key referenceEdit}
+                <ReferenceEditor
+                  {api}
+                  {reference}
+                  onsave={saveReference}
+                  oncancel={() => (referenceEdit = null)}
+                />
+              {/key}
+            {/if}
+            {#if audioId === reference.id && audioUrl}
+              <audio
+                class="audio"
+                bind:this={player}
+                controls
+                autoplay
+                src={audioUrl}
+              >
+                <track kind="captions" />
+              </audio>
+            {/if}
           </div>
-          {#if referenceEdit?.id === reference.id}
-            {#key referenceEdit}
-              <ReferenceEditor
-                {api}
-                {reference}
-                onsave={saveReference}
-                oncancel={() => (referenceEdit = null)}
-              />
-            {/key}
-          {/if}
-          {#if audioId === reference.id && audioUrl}
-            <audio
-              class="audio"
-              bind:this={player}
-              controls
-              autoplay
-              src={audioUrl}
-            >
-              <track kind="captions" />
-            </audio>
-          {/if}
-        </div>
-      {/each}
-    </div>
-    <hr class="section-divider" />
-    <h3>音声一式を差し替える</h3>
-    <ReferenceFiles
-      bind:value={replacements}
-      disabled={busy || referenceEdit !== null}
-    />
-    <div class="actions">
-      <Button
-        onclick={replace}
-        disabled={busy ||
-          loading ||
-          referenceEdit !== null ||
-          !replacements.length}
-      >
-        {busy ? "保存中…" : "選択した音声一式に差し替え"}
-      </Button>
-      <Button
-        variant="outline"
-        disabled={busy || !replacements.length}
-        onclick={() => (replacements = [])}>キャンセル</Button
-      >
-    </div>
-  </section>
+        {/each}
+      </div>
+      <hr class="section-divider" />
+      <h3>音声一式を差し替える</h3>
+      <ReferenceFiles
+        bind:value={replacements}
+        disabled={busy || referenceEdit !== null}
+      />
+      <div class="actions">
+        <Button
+          onclick={replace}
+          disabled={busy ||
+            loading ||
+            referenceEdit !== null ||
+            !replacements.length}
+        >
+          {busy ? "保存中…" : "選択した音声一式に差し替え"}
+        </Button>
+        <Button
+          variant="outline"
+          disabled={busy || !replacements.length}
+          onclick={() => (replacements = [])}>キャンセル</Button
+        >
+      </div>
+    </section>{/if}
 {/if}

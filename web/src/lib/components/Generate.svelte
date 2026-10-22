@@ -185,7 +185,9 @@
   {#if loading}<p role="status">キャラクターとスタイルを読み込み中…</p>
   {:else if !characters.length && !presetError}
     <p class="empty">
-      キャラクターがありません。「キャラクター」画面から声を登録してください。
+      {api.role === "admin"
+        ? "キャラクターがありません。「キャラクター」画面から声を登録してください。"
+        : "キャラクターがありません。管理者に登録を依頼してください。"}
     </p>
   {/if}
   {#if characters.length}

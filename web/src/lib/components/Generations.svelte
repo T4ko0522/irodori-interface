@@ -117,6 +117,7 @@
           {item.text}
         </p>
         <div class="metadata">
+          <span>生成元の鍵ID: {item.key_id}</span>
           <span
             >完了 {new Date(item.completed_at).toLocaleString("ja-JP")}
           </span>

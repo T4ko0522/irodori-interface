@@ -113,6 +113,7 @@ func keys(args []string) error {
 	id := f.String("id", "", "key ID")
 	name := f.String("name", "", "key display name")
 	path := f.String("public", "", "Ed25519 PKIX PEM public key")
+	role := f.String("role", string(auth.RoleAdmin), "key role: admin or generation")
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -138,7 +139,7 @@ func keys(args []string) error {
 		if !ok {
 			return errors.New("Ed25519 public key required")
 		}
-		return a.Add(*id, *name, pub)
+		return a.AddWithRole(*id, *name, pub, auth.Role(*role))
 	case "list":
 		ks, err := a.Keys()
 		if err != nil {
@@ -193,7 +194,7 @@ func serve(args []string) error {
 		return err
 	}
 	defer a.Close()
-	app, err := api.Open(api.Config{DataDir: absolute, WorkerSocket: *socket, QueueLimit: *queue, KeyID: auth.KeyID})
+	app, err := api.Open(api.Config{DataDir: absolute, WorkerSocket: *socket, QueueLimit: *queue, KeyID: auth.KeyID, Role: auth.KeyRole})
 	if err != nil {
 		return err
 	}

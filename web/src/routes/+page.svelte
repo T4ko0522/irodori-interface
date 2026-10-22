@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { Api } from "#lib/api.ts";
-  import { storageKey, type Credential } from "#lib/auth.ts";
+  import { storageKey } from "#lib/auth.ts";
   import { KeySession } from "#lib/key-session.ts";
   import Connection from "#lib/components/Connection.svelte";
   import Presets from "#lib/components/Presets.svelte";
@@ -14,26 +14,24 @@
   let presetBusy = $state(false);
   const apiOrigin =
     import.meta.env.PUBLIC_API_BASE_URL || "http://localhost:8080";
-  function connect(key: Credential) {
+  function connect(connected: Api) {
     saved = true;
-    api = new Api(apiOrigin, key);
+    api = connected;
+    view = connected.role === "generation" ? "generations" : "characters";
     error = "";
   }
   let session: KeySession;
   onMount(() => {
+    let verifiedApi: Api | null = null;
     session = new KeySession(localStorage, async (key, signal) => {
-      await new Api(apiOrigin, key).json(
-        "/characters",
-        "GET",
-        undefined,
-        signal,
-      );
+      const connected = await Api.connect(apiOrigin, key, signal);
+      if (!signal.aborted) verifiedApi = connected;
     });
     void (async () => {
       try {
         saved = localStorage.getItem(storageKey) !== null;
         const key = await session.restore();
-        if (key) api = new Api(apiOrigin, key);
+        if (key && verifiedApi) connect(verifiedApi);
       } catch (e) {
         error =
           e instanceof Error ? e.message : "保存済み鍵を復元できませんでした。";
