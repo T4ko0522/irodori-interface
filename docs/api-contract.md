@@ -10,7 +10,7 @@
 - エラーは `{"code":"invalid_steps","message":"invalid_steps"}`。messageを分岐に使わない。
 - 主な失敗: 400=JSON・cursor・冪等キー不正、401=認証、404=不存在、409=状態・冪等性競合、410=期限切れ、422=入力制約、429=待機キュー満杯、503=ワーカー使用不可、500=永続化失敗。
 - 正常応答も含め `Cache-Control: no-store`。音声にも同じ認証を適用する。
-- 本文は最大32 MiB。参照音声合計は復号後16 MiB。テキスト等を通常ログへ記録しない。
+- 本文は最大667,666,668バイト（Base64化とJSONの分を含む）。参照音声合計は復号後500 MB（500,000,000バイト）。テキスト等を通常ログへ記録しない。
 
 ## 署名プロファイル
 
@@ -55,7 +55,7 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 ```
 
 - nameは1〜100文字、descriptionは0〜2000文字、captionは1〜2000文字。空白だけのtext/captionはワーカーが拒否する。
-- WAVはRIFF PCM16、mono/stereo、8〜48 kHz、1本1〜30秒、1〜4本、合計120秒以下。ファイル名やURLを公開APIから渡せない。
+- WAVはRIFF PCM16、mono/stereo、8〜48 kHz、1〜4本、合計500 MB以下。音声の長さに上下限は設けず、空音声は拒否する。ファイル名やURLを公開APIから渡せない。
 - 参照前処理とtoken検証が成功してから作成。作成時にcaptionから名前 `default` のスタイルを作り、`default_style_id` を設定する。
 - 応答は `id,name,description,default_style_id`。一覧は配列。スタイルは `id,character_id,name,caption`。
 - PATCHキャラクターは `name,description,default_style_id`、PATCHスタイルは `name,caption`。スタイル作成は `name,caption` 必須。

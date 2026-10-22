@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/T4ko0522/irodori-interface/internal/limits"
 )
 
 type referenceInput struct {
@@ -72,19 +74,17 @@ func (s *Server) prepareReferences(refs []referenceInput) ([]string, int, string
 	}
 	data := make([][]byte, 0, len(refs))
 	total := 0
-	seconds := 0.0
 	for _, ref := range refs {
 		b, err := decodeWAV(ref.WAV)
 		if err != nil {
 			return nil, 422, "invalid_reference"
 		}
-		duration, _, _, err := wavInfo(b, true)
+		_, _, _, err = wavInfo(b)
 		if err != nil {
 			return nil, 422, "invalid_reference"
 		}
 		total += len(b)
-		seconds += duration
-		if total > 16<<20 || seconds > 120 {
+		if total > limits.ReferenceBytes {
 			return nil, 422, "invalid_reference"
 		}
 		data = append(data, b)

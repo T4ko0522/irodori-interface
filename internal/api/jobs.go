@@ -564,7 +564,7 @@ func (s *Server) process(ctx context.Context) (bool, error) {
 			b, e = os.ReadFile(in.OutputPath)
 		}
 		if e == nil {
-			_, rate, frames, err := wavInfo(b, false)
+			_, rate, frames, err := wavInfo(b)
 			e = err
 			if e == nil && (rate != out.SampleRate || frames != out.Frames) {
 				e = errors.New("invalid output metadata")

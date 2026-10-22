@@ -54,7 +54,7 @@ export class Api {
   ): Promise<Response> {
     const url = new URL(path, this.origin);
     if (url.origin !== this.origin) throw new Error('API接続先が一致しません。');
-    const body = data === undefined ? '' : JSON.stringify(data);
+    const body = data instanceof Blob ? data : data === undefined ? '' : JSON.stringify(data);
     let response: Response;
     try {
       response = await fetch(url, {

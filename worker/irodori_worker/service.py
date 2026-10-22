@@ -82,16 +82,14 @@ class Service:
         if not isinstance(references, list) or not 1 <= len(references) <= 4:
             raise WorkerError("invalid_request", "Expected 1 to 4 references.")
         request["references"] = [self.path(p, "references", True) for p in references]
-        total = 0.0
         for reference in request["references"]:
             try:
                 with wave.open(reference, "rb") as audio:
-                    seconds = audio.getnframes() / audio.getframerate()
                     if (
                         audio.getnchannels() not in (1, 2)
                         or audio.getsampwidth() not in (2, 3, 4)
                         or not 8000 <= audio.getframerate() <= 96000
-                        or not 1 <= seconds <= 30
+                        or audio.getnframes() == 0
                     ):
                         raise ValueError()
                     # Read the payload too: a forged header is not a valid clip.
@@ -100,13 +98,10 @@ class Service:
                     )
                     if len(audio.readframes(audio.getnframes())) != size:
                         raise ValueError()
-                    total += seconds
             except (OSError, EOFError, wave.Error, ValueError, ZeroDivisionError):
                 raise WorkerError(
                     "invalid_audio", "Invalid reference audio.", 422
                 ) from None
-        if total > 120:
-            raise WorkerError("invalid_audio", "References exceed 120 seconds.", 422)
         if endpoint == "/synthesize":
             request["output_path"] = self.path(request["output_path"], "audio")
         try:

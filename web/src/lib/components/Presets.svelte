@@ -10,7 +10,7 @@
   } from "#lib/api.ts";
   import { AudioSession } from "#lib/audio.ts";
   import ReferenceFiles from "./ReferenceFiles.svelte";
-  import type { WavUpload } from "#lib/references.ts";
+  import { referenceBody, type WavUpload } from "#lib/references.ts";
   let { api }: { api: Api } = $props();
   let characters = $state<Character[]>([]);
   let selected = $state<Character | null>(null);
@@ -139,14 +139,11 @@
         const character = await api.json<Character>(
           "/characters",
           "POST",
-          {
+          referenceBody(uploads, {
             name,
             description,
             caption,
-            references: uploads.map((file) => ({
-              wav_base64: file.wav_base64,
-            })),
-          },
+          }),
           controller.signal,
         );
         if (controller.signal.aborted) return;
@@ -238,11 +235,7 @@
       const result = await api.json<Reference[]>(
         `${path}/references`,
         "PUT",
-        {
-          references: replacements.map((file) => ({
-            wav_base64: file.wav_base64,
-          })),
-        },
+        referenceBody(replacements),
         controller.signal,
       );
       if (controller.signal.aborted) return;

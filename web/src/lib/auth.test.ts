@@ -25,4 +25,22 @@ describe('ブラウザー署名', () => {
   it('引用符を含む鍵IDを拒否する', async () => {
     await expect(importCredential('bad"', 'x')).rejects.toThrow();
   });
+  it('Blob本文のUTF-8バイト列を文字列本文と同じdigestと署名にする', async () => {
+    const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+    const credential = { id: 'test', pem: '', key: pair.privateKey };
+    const url = new URL('https://api.example/characters');
+    const body = '{"name":"声","references":[{"wav_base64":"YWJjZA=="}]}';
+    const options = { now: 1700000000, nonce: 'nonce-000000000000000001' };
+    const textHeaders = await signRequest(credential, url, 'POST', body, options);
+    const blobHeaders = await signRequest(
+      credential,
+      url,
+      'POST',
+      new Blob([body.slice(0, 10), body.slice(10)], { type: 'application/json' }),
+      options,
+    );
+
+    expect(Object.fromEntries(blobHeaders)).toEqual(Object.fromEntries(textHeaders));
+    expect(blobHeaders.get('Content-Type')).toBe('application/json');
+  });
 });

@@ -7,7 +7,7 @@ import (
 )
 
 func decodeWAV(s string) ([]byte, error) { return base64.StdEncoding.Strict().DecodeString(s) }
-func wavInfo(b []byte, reference bool) (float64, int, int, error) {
+func wavInfo(b []byte) (float64, int, int, error) {
 	bad := errors.New("invalid WAV")
 	if len(b) < 12 || string(b[:4]) != "RIFF" || string(b[8:12]) != "WAVE" || int64(binary.LittleEndian.Uint32(b[4:8]))+8 != int64(len(b)) {
 		return 0, 0, 0, bad
@@ -47,8 +47,5 @@ func wavInfo(b []byte, reference bool) (float64, int, int, error) {
 	}
 	frames := data / align
 	seconds := float64(frames) / float64(rate)
-	if reference && (seconds < 1 || seconds > 30) {
-		return 0, 0, 0, bad
-	}
 	return seconds, rate, frames, nil
 }

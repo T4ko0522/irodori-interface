@@ -18,9 +18,11 @@ import (
 
 	"github.com/dunglas/httpsfv"
 	_ "modernc.org/sqlite"
+
+	"github.com/T4ko0522/irodori-interface/internal/limits"
 )
 
-const MaxBody = 32 << 20
+const MaxBody = limits.RequestBodyBytes
 
 var ErrUnauthorized = errors.New("invalid authentication")
 
@@ -284,7 +286,7 @@ func (a *Authenticator) Wrap(next http.Handler) http.Handler {
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": "body_too_large", "message": "request body exceeds 32 MiB"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "body_too_large", "message": fmt.Sprintf("request body exceeds %d bytes", MaxBody)})
 			return
 		}
 		id, err := a.verify(r, body)

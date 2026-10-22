@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/T4ko0522/irodori-interface/internal/limits"
 )
 
 type Config struct {
@@ -159,7 +161,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 	reply(w, status, map[string]string{"code": code, "message": code})
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, limits.RequestBodyBytes)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if e := d.Decode(v); e != nil {

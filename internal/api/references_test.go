@@ -3,8 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"net/http"
+
 	"encoding/base64"
 	"encoding/json"
+	"github.com/T4ko0522/irodori-interface/internal/auth"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -177,4 +183,86 @@ func TestGenerationAcceptedAfterReplacementUsesCurrentReferences(t *testing.T) {
 	if referenceID(job.Input.References[0]) != current {
 		t.Fatal("accepted job retained reference replaced before acceptance")
 	}
+}
+
+// A valid one-second WAV with metadata exercises file size independently of duration.
+func TestLargeReferenceCreationAndReplacement(t *testing.T) {
+	h := newHarness(t, 16)
+	a, err := auth.Open(filepath.Join(t.TempDir(), "auth.sqlite"), "tts.example.com", func() time.Time { return h.now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Add("upload", "Upload", public); err != nil {
+		t.Fatal(err)
+	}
+	handler := a.Wrap(h.s.Handler())
+	wav := append(testWAV(), make([]byte, 26<<20)...)
+	offset := len(testWAV())
+	copy(wav[offset:], "JUNK")
+	binary.LittleEndian.PutUint32(wav[offset+4:], uint32(len(wav)-offset-8))
+	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+	references := []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}}
+	send := func(method, path, nonce string, input any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(method, "https://tts.example.com"+path, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if err := auth.Sign(r, body, "upload", private, h.now, nonce); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: %d %s", method, w.Code, w.Body.String())
+		}
+		return w
+	}
+	created := send(http.MethodPost, "/characters", "create-large-reference-000001", map[string]any{"name": "large", "caption": "caption", "references": references}, 201)
+	var c Character
+	if err := json.Unmarshal(created.Body.Bytes(), &c); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPut, "/characters/"+c.ID+"/references", "replace-large-reference-00001", map[string]any{"references": references}, 200)
+}
+
+func TestReferenceDurationUnrestricted(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames int
+		count  int
+	}{
+		{"less_than_one_second", 4000, 1},
+		{"over_thirty_seconds", 31 * 8000, 1},
+		{"over_previous_total", 121 * 8000, 1},
+		{"multiple_over_previous_total", 31 * 8000, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 16)
+			wav := append(testWAV()[:44:44], make([]byte, tc.frames*2)...)
+			binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+			binary.LittleEndian.PutUint32(wav[40:], uint32(tc.frames*2))
+			refs := make([]referenceInput, tc.count)
+			for i := range refs {
+				refs[i].WAV = base64.StdEncoding.EncodeToString(wav)
+			}
+			created := h.post(t, "/characters", map[string]any{"name": "duration", "caption": "caption", "references": refs}, "", 201)
+			h.request(t, "PUT", "/characters/"+created["id"].(string)+"/references", map[string]any{"references": refs}, "", 200)
+		})
+	}
+}
+
+func TestEmptyReferenceAudioRejected(t *testing.T) {
+	h := newHarness(t, 16)
+	wav := testWAV()[:44]
+	binary.LittleEndian.PutUint32(wav[4:], 36)
+	binary.LittleEndian.PutUint32(wav[40:], 0)
+	h.post(t, "/characters", map[string]any{"name": "empty", "caption": "caption", "references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}}}, "", 422)
 }

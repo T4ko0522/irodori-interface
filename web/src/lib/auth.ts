@@ -25,7 +25,7 @@ export async function signRequest(
   credential: Credential,
   url: URL,
   method: string,
-  body = '',
+  body: string | Blob = '',
   options?: { now: number; nonce: string },
 ): Promise<Headers> {
   const now = options?.now ?? Math.floor(Date.now() / 1000);
@@ -34,7 +34,9 @@ export async function signRequest(
     base64(crypto.getRandomValues(new Uint8Array(24)))
       .replace(/\+/g, '-')
       .replace(/\//g, '_');
-  const digest = `sha-256=:${base64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))))}:`;
+  const bodyBytes =
+    body instanceof Blob ? await body.arrayBuffer() : new TextEncoder().encode(body);
+  const digest = `sha-256=:${base64(new Uint8Array(await crypto.subtle.digest('SHA-256', bodyBytes)))}:`;
   const components = ['@method', '@authority', '@path', '@query', 'content-digest'];
   const values = [method.toUpperCase(), url.host, url.pathname, url.search || '?', digest];
   if (body) {

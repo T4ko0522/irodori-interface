@@ -1,9 +1,24 @@
 import { base64 } from './auth';
-export type WavUpload = { name: string; seconds: number; wav_base64: string };
+export type WavUpload = { name: string; seconds: number; wav_base64: Blob };
+export function referenceBody(
+  references: WavUpload[],
+  metadata?: { name: string; description: string; caption: string },
+): Blob {
+  const parts: BlobPart[] = [
+    metadata ? `${JSON.stringify(metadata).slice(0, -1)},` : '{',
+    '"references":[',
+  ];
+  references.forEach((file, index) => {
+    if (index) parts.push(',');
+    parts.push('{"wav_base64":"', file.wav_base64, '"}');
+  });
+  parts.push(']}');
+  return new Blob(parts, { type: 'application/json' });
+}
 export async function readReferences(files: File[]): Promise<WavUpload[]> {
   if (files.length < 1 || files.length > 4) throw new Error('参照WAVは1〜4本選んでください。');
-  if (files.reduce((n, file) => n + file.size, 0) > 16 * 1024 * 1024)
-    throw new Error('参照WAVの合計容量は16 MiB以下です。');
+  if (files.reduce((n, file) => n + file.size, 0) > 500_000_000)
+    throw new Error('参照WAVの合計容量は500MB以下です。');
   const result: WavUpload[] = [];
   for (const file of files) {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -33,11 +48,17 @@ export async function readReferences(files: File[]): Promise<WavUpload[]> {
       rate < 8000 ||
       rate > 48000 ||
       !Number.isFinite(seconds) ||
-      seconds < 1 ||
-      seconds > 30
+      data === 0
     )
-      throw new Error(`${file.name}: PCM16・mono/stereo・8〜48 kHz・1〜30秒のWAVが必要です。`);
-    result.push({ name: file.name, seconds, wav_base64: base64(bytes) });
+      throw new Error(
+        `${file.name}: 音声データを含むPCM16・mono/stereo・8〜48 kHzのWAVが必要です。`,
+      );
+    const chunks: BlobPart[] = [];
+    // 3の倍数で区切り、base64のパディングを最終チャンクだけに付ける。
+    const chunkSize = 3 * 8192;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize)
+      chunks.push(new Blob([base64(bytes.subarray(offset, offset + chunkSize))]));
+    result.push({ name: file.name, seconds, wav_base64: new Blob(chunks) });
   }
   return result;
 }

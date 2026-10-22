@@ -35,7 +35,7 @@
     disabled={disabled || reading}
   />
 </label>
-<small>PCM16・1〜30秒・1〜4本。合計16 MiB以下。サーバーでも検証します。</small>
+<small>PCM16・1〜4本。合計500MB以下。サーバーでも検証します。</small>
 {#if reading}
   <p role="status">WAVを確認しています…</p>
 {/if}
