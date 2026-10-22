@@ -186,6 +186,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("DELETE /characters/{id}", s.deleteCharacter)
 	m.HandleFunc("GET /characters/{id}/references", s.references)
 	m.HandleFunc("PUT /characters/{id}/references", s.replaceReferences)
+	m.HandleFunc("DELETE /characters/{id}/references/{reference}", s.deleteReference)
+	m.HandleFunc("PATCH /characters/{id}/references/{reference}", s.trimReference)
 	m.HandleFunc("GET /characters/{id}/references/{reference}/audio", s.referenceAudio)
 	m.HandleFunc("GET /characters/{id}/styles", s.styles)
 	m.HandleFunc("POST /characters/{id}/styles", s.createStyle)

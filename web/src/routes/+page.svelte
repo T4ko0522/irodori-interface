@@ -11,6 +11,7 @@
   let view = $state("characters");
   let restoring = $state(true);
   let error = $state("");
+  let presetBusy = $state(false);
   const apiOrigin =
     import.meta.env.PUBLIC_API_BASE_URL || "http://localhost:8080";
   function connect(key: Credential) {
@@ -57,6 +58,7 @@
         <button
           class:active={view === id}
           aria-current={view === id ? "page" : undefined}
+          disabled={presetBusy}
           onclick={() => (view = id)}
         >
           {label}
@@ -89,7 +91,7 @@
     {:else}
       {#key api}
         {#if view === "characters"}
-          <Presets {api} />
+          <Presets {api} onbusychange={(value) => (presetBusy = value)} />
         {:else}
           <Generations {api} />
         {/if}

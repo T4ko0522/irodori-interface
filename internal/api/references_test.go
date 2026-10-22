@@ -266,3 +266,220 @@ func TestEmptyReferenceAudioRejected(t *testing.T) {
 	binary.LittleEndian.PutUint32(wav[40:], 0)
 	h.post(t, "/characters", map[string]any{"name": "empty", "caption": "caption", "references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}}}, "", 422)
 }
+
+func TestReferenceIndividualDeletion(t *testing.T) {
+	h := newHarness(t, 16)
+	c := h.character(t)
+	body := referenceBody()
+	body["references"] = []referenceInput{{WAV: base64.StdEncoding.EncodeToString(testWAV())}, {WAV: base64.StdEncoding.EncodeToString(testWAV())}}
+	h.request(t, "PUT", "/characters/"+c.ID+"/references", body, "", 200)
+	refs := fetchReferences(t, h, c)
+	accepted := h.post(t, "/generations", map[string]any{"character_id": c.ID, "text": "before deletion", "seed": 42}, "before-deletion", 202)
+	h.request(t, "DELETE", "/characters/"+c.ID+"/references/"+refs[0]["id"], nil, "", 200)
+	remaining := fetchReferences(t, h, c)
+	if len(remaining) != 1 || remaining[0]["id"] != refs[1]["id"] {
+		t.Fatal(remaining)
+	}
+	h.request(t, "DELETE", "/characters/"+c.ID+"/references/"+refs[0]["id"], nil, "", 404)
+	h.request(t, "DELETE", "/characters/"+c.ID+"/references/"+refs[1]["id"], nil, "", 409)
+	job, err := h.s.job(accepted["id"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range job.Input.References {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestReferenceTrimReplacesOnlySelectedAudio(t *testing.T) {
+	h := newHarness(t, 16)
+	wav := testWAV()
+	// Distinguishable samples make the exact cut observable through the audio URL.
+	for i := 0; i < 8000; i++ {
+		binary.LittleEndian.PutUint16(wav[44+i*2:], uint16(i))
+	}
+	created := h.post(t, "/characters", map[string]any{"name": "trim", "caption": "caption", "references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}, {WAV: base64.StdEncoding.EncodeToString(testWAV())}}}, "", 201)
+	c := Character{ID: created["id"].(string)}
+	refs := fetchReferences(t, h, c)
+	accepted := h.post(t, "/generations", map[string]any{"character_id": c.ID, "text": "before trim", "seed": 42}, "before-trim", 202)
+	h.request(t, "PATCH", "/characters/"+c.ID+"/references/"+refs[0]["id"], map[string]any{"start_seconds": 0.25, "end_seconds": 0.75}, "", 200)
+	next := fetchReferences(t, h, c)
+	if len(next) != 2 || next[0]["id"] == refs[0]["id"] || next[1]["id"] != refs[1]["id"] {
+		t.Fatal(next)
+	}
+	w := httptest.NewRecorder()
+	h.s.Handler().ServeHTTP(w, httptest.NewRequest("GET", next[0]["audio_url"], nil))
+	if w.Code != 200 || len(w.Body.Bytes()) != 8044 {
+		t.Fatalf("trimmed audio: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	if !bytes.Equal(w.Body.Bytes()[44:], wav[4044:12044]) {
+		t.Fatal("incorrect selected samples")
+	}
+	job, err := h.s.job(accepted["id"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(job.Input.References[0])
+	if err != nil || !bytes.Equal(original, wav) {
+		t.Fatal("accepted job audio changed", err)
+	}
+}
+
+func TestReferenceTrimRejectsInvalidRanges(t *testing.T) {
+	h := newHarness(t, 16)
+	c := h.character(t)
+	refs := fetchReferences(t, h, c)
+	path := "/characters/" + c.ID + "/references/" + refs[0]["id"]
+	for _, body := range []any{
+		map[string]any{}, map[string]any{"start_seconds": 0, "end_seconds": nil},
+		map[string]any{"start_seconds": -0.1, "end_seconds": 0.5}, map[string]any{"start_seconds": 0, "end_seconds": 1.01},
+		map[string]any{"start_seconds": 0.5, "end_seconds": 0.5}, map[string]any{"start_seconds": 0.6, "end_seconds": 0.5},
+		map[string]any{"start_seconds": 0.00001, "end_seconds": 0.00002},
+	} {
+		h.request(t, "PATCH", path, body, "", 422)
+	}
+	h.request(t, "PATCH", "/characters/"+c.ID+"/references/missing", map[string]any{"start_seconds": 0, "end_seconds": 0.5}, "", 404)
+	if fetchReferences(t, h, c)[0]["id"] != refs[0]["id"] {
+		t.Fatal("invalid trim replaced original")
+	}
+	files, err := os.ReadDir(filepath.Join(h.cfg.DataDir, "references"))
+	if err != nil || len(files) != 1 {
+		t.Fatal("invalid trim leaked files", err)
+	}
+}
+
+func TestReferenceTrimFailuresPreserveOriginalAndCleanFiles(t *testing.T) {
+	for _, mode := range []string{"validate-422", "validate-503", "validate-json", "storage"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newFailureHarness(t)
+			c := h.createCharacter(t)
+			before := h.raw("GET", "/characters/"+c.ID+"/references", "", "").Body.String()
+			var refs []reference
+			if err := json.Unmarshal([]byte(before), &refs); err != nil {
+				t.Fatal(err)
+			}
+			want := 503
+			if mode == "storage" {
+				want = 500
+				if _, err := h.s.db.Exec("CREATE TRIGGER fail_reference BEFORE INSERT ON objects WHEN NEW.kind='character' BEGIN SELECT RAISE(FAIL,'storage failed'); END"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.setMode(mode)
+				if mode == "validate-422" {
+					want = 422
+				}
+			}
+			w := h.raw("PATCH", "/characters/"+c.ID+"/references/"+refs[0].ID, `{"start_seconds":0.25,"end_seconds":0.75}`, "")
+			if w.Code != want {
+				t.Fatalf("status: %d %s", w.Code, w.Body.String())
+			}
+			if after := h.raw("GET", "/characters/"+c.ID+"/references", "", "").Body.String(); after != before {
+				t.Fatal("original changed")
+			}
+			files, err := os.ReadDir(filepath.Join(h.cfg.DataDir, "references"))
+			if err != nil || len(files) != 1 {
+				t.Fatal("leaked files", err)
+			}
+		})
+	}
+}
+
+func TestReferenceUpdateConflictsWithConcurrentDeletion(t *testing.T) {
+	for _, method := range []string{"PATCH", "PUT"} {
+		t.Run(method, func(t *testing.T) {
+			h := newHarness(t, 16)
+			c := h.character(t)
+			body := map[string]any{"references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(testWAV())}, {WAV: base64.StdEncoding.EncodeToString(testWAV())}}}
+			h.request(t, "PUT", "/characters/"+c.ID+"/references", body, "", 200)
+			refs := fetchReferences(t, h, c)
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			h.workerMu.Lock()
+			h.validationGate = gate
+			h.validationEntered = entered
+			h.workerMu.Unlock()
+			path := "/characters/" + c.ID + "/references"
+			var requestBody any = referenceBody()
+			if method == "PATCH" {
+				path += "/" + refs[0]["id"]
+				requestBody = map[string]any{"start_seconds": 0, "end_seconds": 0.5}
+			}
+			b, _ := json.Marshal(requestBody)
+			result := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				h.s.Handler().ServeHTTP(w, httptest.NewRequest(method, path, bytes.NewReader(b)))
+				result <- w
+			}()
+			<-entered
+			h.request(t, "DELETE", "/characters/"+c.ID+"/references/"+refs[1]["id"], nil, "", 200)
+			close(gate)
+			w := <-result
+			if w.Code != 409 || !bytes.Contains(w.Body.Bytes(), []byte("reference_conflict")) {
+				t.Fatalf("conflict: %d %s", w.Code, w.Body.String())
+			}
+			current := fetchReferences(t, h, c)
+			if len(current) != 1 || current[0]["id"] != refs[0]["id"] {
+				t.Fatal("deleted reference resurrected", current)
+			}
+			files, err := os.ReadDir(filepath.Join(h.cfg.DataDir, "references"))
+			if err != nil || len(files) != 3 {
+				t.Fatal("conflict leaked files", err, len(files))
+			}
+		})
+	}
+}
+
+func TestReferenceTrimPreservesStereoFramesWithMetadata(t *testing.T) {
+	h := newHarness(t, 16)
+	wav := append(testWAV()[:44:44], make([]byte, 32000)...)
+	binary.LittleEndian.PutUint16(wav[22:], 2)
+	binary.LittleEndian.PutUint32(wav[28:], 32000)
+	binary.LittleEndian.PutUint16(wav[32:], 4)
+	binary.LittleEndian.PutUint32(wav[40:], 32000)
+	for i := 0; i < 8000; i++ {
+		binary.LittleEndian.PutUint16(wav[44+i*4:], uint16(i))
+		binary.LittleEndian.PutUint16(wav[46+i*4:], uint16(8000-i))
+	}
+	// An odd-sized chunk before fmt and data exercises RIFF chunk alignment.
+	wav = append(append(append([]byte{}, wav[:12]...), []byte{'J', 'U', 'N', 'K', 1, 0, 0, 0, 42, 0}...), wav[12:]...)
+	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+	created := h.post(t, "/characters", map[string]any{"name": "stereo", "caption": "caption", "references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}}}, "", 201)
+	c := Character{ID: created["id"].(string)}
+	refs := fetchReferences(t, h, c)
+	h.request(t, "PATCH", "/characters/"+c.ID+"/references/"+refs[0]["id"], map[string]any{"start_seconds": 0.25001, "end_seconds": 0.75001}, "", 200)
+	next := fetchReferences(t, h, c)
+	w := httptest.NewRecorder()
+	h.s.Handler().ServeHTTP(w, httptest.NewRequest("GET", next[0]["audio_url"], nil))
+	got := w.Body.Bytes()
+	if w.Code != 200 || len(got) != 16044 || binary.LittleEndian.Uint16(got[22:]) != 2 || !bytes.Equal(got[44:], wav[8054:24054]) {
+		t.Fatalf("invalid stereo trim: %d, %d bytes", w.Code, len(got))
+	}
+	seconds, rate, frames, err := wavInfo(got)
+	if err != nil || seconds != 0.5 || rate != 8000 || frames != 4000 {
+		t.Fatalf("invalid result WAV: %v %d %d %v", seconds, rate, frames, err)
+	}
+}
+
+func TestReferenceTrimThroughDurationIncludesFinalFrame(t *testing.T) {
+	h := newHarness(t, 16)
+	wav := append(testWAV()[:44:44], make([]byte, 30)...)
+	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
+	binary.LittleEndian.PutUint32(wav[24:], 44100)
+	binary.LittleEndian.PutUint32(wav[28:], 88200)
+	binary.LittleEndian.PutUint32(wav[40:], 30)
+	binary.LittleEndian.PutUint16(wav[len(wav)-2:], 12345)
+	created := h.post(t, "/characters", map[string]any{"name": "end", "caption": "caption", "references": []referenceInput{{WAV: base64.StdEncoding.EncodeToString(wav)}}}, "", 201)
+	c := Character{ID: created["id"].(string)}
+	refs := fetchReferences(t, h, c)
+	h.request(t, "PATCH", "/characters/"+c.ID+"/references/"+refs[0]["id"], map[string]any{"start_seconds": 0, "end_seconds": 15.0 / 44100.0}, "", 200)
+	next := fetchReferences(t, h, c)
+	w := httptest.NewRecorder()
+	h.s.Handler().ServeHTTP(w, httptest.NewRequest("GET", next[0]["audio_url"], nil))
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), wav) {
+		t.Fatalf("final frame lost: %d, %d bytes", w.Code, w.Body.Len())
+	}
+}

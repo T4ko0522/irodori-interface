@@ -10,8 +10,17 @@
   } from "#lib/api.ts";
   import { AudioSession } from "#lib/audio.ts";
   import ReferenceFiles from "./ReferenceFiles.svelte";
+  import ReferenceEditor from "./ReferenceEditor.svelte";
+  import type { TrimRange } from "#lib/waveform.ts";
   import { referenceBody, type WavUpload } from "#lib/references.ts";
-  let { api }: { api: Api } = $props();
+  let {
+    api,
+    onbusychange,
+  }: { api: Api; onbusychange?: (busy: boolean) => void } = $props();
+  let referenceEdit = $state<Reference | null>(null);
+  $effect(() => {
+    onbusychange?.(busy);
+  });
   let characters = $state<Character[]>([]);
   let selected = $state<Character | null>(null);
   let styles = $state<Style[]>([]);
@@ -59,6 +68,7 @@
     }
   }
   async function open(character: Character) {
+    referenceEdit = null;
     const version = ++selection;
     audio.clear();
     audioUrl = "";
@@ -99,6 +109,7 @@
     }
   }
   function create() {
+    referenceEdit = null;
     selection++;
     selected = null;
     creating = true;
@@ -239,13 +250,67 @@
         controller.signal,
       );
       if (controller.signal.aborted) return;
+      referenceEdit = null;
+      player?.pause();
       audio.clear();
       audioUrl = "";
       references = result;
       replacements = [];
     }, "参照音声を差し替えました。");
   }
+  function editReference(reference: Reference) {
+    player?.pause();
+    audio.clear();
+    audioUrl = "";
+    referenceEdit = reference;
+    error = "";
+    success = "";
+  }
+  async function saveReference(range: TrimRange) {
+    if (!selected || !referenceEdit || busy) return;
+    const path = `${characterPath(selected.id)}/references/${encodeURIComponent(referenceEdit.id)}`;
+    busy = true;
+    error = "";
+    success = "";
+    try {
+      const result = await api.json<Reference[]>(
+        path,
+        "PATCH",
+        { start_seconds: range.start, end_seconds: range.end },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      references = result;
+      referenceEdit = null;
+      success = "参照音声をトリミングしました。";
+    } finally {
+      busy = false;
+    }
+  }
+  async function removeReference(reference: Reference, index: number) {
+    if (
+      !selected ||
+      references.length <= 1 ||
+      !confirm(`参照音声 ${index + 1} を削除しますか？`)
+    )
+      return;
+    const path = `${characterPath(selected.id)}/references/${encodeURIComponent(reference.id)}`;
+    await mutate(async () => {
+      player?.pause();
+      audio.clear();
+      audioUrl = "";
+      const result = await api.json<Reference[]>(
+        path,
+        "DELETE",
+        undefined,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      references = result;
+    }, "参照音声を削除しました。");
+  }
   async function play(reference: Reference) {
+    player?.pause();
     audioLoading = reference.id;
     error = "";
     audioUrl = "";
@@ -268,7 +333,9 @@
   });
   onDestroy(() => {
     controller.abort();
+    player?.pause();
     audio.clear();
+    onbusychange?.(false);
   });
 </script>
 
@@ -288,6 +355,7 @@
       variant="outline"
       disabled={busy}
       onclick={() => {
+        referenceEdit = null;
         selection++;
         selected = null;
         creating = false;
@@ -513,22 +581,52 @@
   <section class="panel">
     <h2>参照音声</h2>
     <p class="muted">
-      この声のもとになる音声です。差し替えは今後受け付ける生成に反映されます。
+      この声のもとになる音声です。変更は今後受け付ける生成に反映されます。参照音声は最低1本必要です。
     </p>
     <div class="list">
       {#each references as reference, i (reference.id)}
         <div class="row">
           <div class="toolbar">
             <span>参照音声 {i + 1} </span>
-            <Button
-              size="sm"
-              variant="outline"
-              onclick={() => play(reference)}
-              disabled={busy || audioLoading === reference.id}
-            >
-              {audioLoading === reference.id ? "取得中…" : "試聴"}
-            </Button>
+            <div class="flex gap-2 flex-wrap">
+              <Button
+                size="sm"
+                variant="outline"
+                onclick={() => play(reference)}
+                disabled={busy ||
+                  referenceEdit !== null ||
+                  audioLoading === reference.id}
+              >
+                {audioLoading === reference.id ? "取得中…" : "試聴"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onclick={() => editReference(reference)}
+                disabled={busy || loading || referenceEdit !== null}
+                >トリミング</Button
+              >
+              <Button
+                size="sm"
+                variant="ghost"
+                onclick={() => removeReference(reference, i)}
+                disabled={busy ||
+                  loading ||
+                  referenceEdit !== null ||
+                  references.length <= 1}>削除</Button
+              >
+            </div>
           </div>
+          {#if referenceEdit?.id === reference.id}
+            {#key referenceEdit}
+              <ReferenceEditor
+                {api}
+                {reference}
+                onsave={saveReference}
+                oncancel={() => (referenceEdit = null)}
+              />
+            {/key}
+          {/if}
           {#if audioId === reference.id && audioUrl}
             <audio
               class="audio"
@@ -545,11 +643,17 @@
     </div>
     <hr class="section-divider" />
     <h3>音声一式を差し替える</h3>
-    <ReferenceFiles bind:value={replacements} disabled={busy} />
+    <ReferenceFiles
+      bind:value={replacements}
+      disabled={busy || referenceEdit !== null}
+    />
     <div class="actions">
       <Button
         onclick={replace}
-        disabled={busy || loading || !replacements.length}
+        disabled={busy ||
+          loading ||
+          referenceEdit !== null ||
+          !replacements.length}
       >
         {busy ? "保存中…" : "選択した音声一式に差し替え"}
       </Button>

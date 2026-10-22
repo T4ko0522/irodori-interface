@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/T4ko0522/irodori-interface/internal/limits"
@@ -123,6 +124,7 @@ func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "not_found")
 		return
 	}
+	originalPaths := slices.Clone(c.Paths)
 	paths, status, code := s.prepareReferences(q.References)
 	if status != 0 {
 		fail(w, status, code)
@@ -153,6 +155,118 @@ func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
 	c, err = s.loadCharacter(c.ID)
 	if err != nil {
 		fail(w, 404, "not_found")
+		return
+	}
+	if !slices.Equal(c.Paths, originalPaths) {
+		fail(w, 409, "reference_conflict")
+		return
+	}
+	c.Paths = paths
+	if err = s.put("character", c.ID, c); err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	committed = true
+	reply(w, 200, referenceList(c))
+}
+
+func referenceIndex(c storedCharacter, rid string) int {
+	for i, path := range c.Paths {
+		if referenceID(path) == rid {
+			return i
+		}
+	}
+	return -1
+}
+func (s *Server) deleteReference(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.loadCharacter(r.PathValue("id"))
+	index := referenceIndex(c, r.PathValue("reference"))
+	if err != nil || index < 0 {
+		fail(w, 404, "not_found")
+		return
+	}
+	if len(c.Paths) == 1 {
+		fail(w, 409, "last_reference")
+		return
+	}
+	c.Paths = append(c.Paths[:index], c.Paths[index+1:]...)
+	if err := s.put("character", c.ID, c); err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	reply(w, 200, referenceList(c))
+}
+func (s *Server) trimReference(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Start *float64 `json:"start_seconds"`
+		End   *float64 `json:"end_seconds"`
+	}
+	if !decode(w, r, &q) {
+		return
+	}
+	s.mu.Lock()
+	c, err := s.loadCharacter(r.PathValue("id"))
+	index := referenceIndex(c, r.PathValue("reference"))
+	var style Style
+	if err == nil && index >= 0 {
+		err = s.get("style", c.DefaultStyleID, &style)
+	}
+	s.mu.Unlock()
+	if err != nil || index < 0 {
+		fail(w, 404, "not_found")
+		return
+	}
+	if q.Start == nil || q.End == nil {
+		fail(w, 422, "invalid_reference")
+		return
+	}
+	originalPaths := slices.Clone(c.Paths)
+	source, err := os.ReadFile(c.Paths[index])
+	if err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	audio, err := trimWAV(source, *q.Start, *q.End)
+	if err != nil {
+		fail(w, 422, "invalid_reference")
+		return
+	}
+	path := filepath.Join(s.cfg.DataDir, "references", id()+".wav")
+	committed := false
+	defer func() {
+		if !committed {
+			removeReferences([]string{path})
+		}
+	}()
+	if err = os.WriteFile(path, audio, 0600); err != nil {
+		fail(w, 500, "storage_error")
+		return
+	}
+	paths := slices.Clone(c.Paths)
+	paths[index] = path
+	var validation struct {
+		TextTokens    *int `json:"text_tokens"`
+		CaptionTokens *int `json:"caption_tokens"`
+	}
+	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, Seed: 42, References: paths}, &validation)
+	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
+		if status != 422 {
+			status = 503
+		}
+		fail(w, status, "worker_validation_failed")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err = s.loadCharacter(c.ID)
+	if err != nil {
+		fail(w, 404, "not_found")
+		return
+	}
+	if !slices.Equal(c.Paths, originalPaths) {
+		fail(w, 409, "reference_conflict")
 		return
 	}
 	c.Paths = paths

@@ -110,9 +110,15 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 | 一覧 | `GET /characters/{id}/references` | 200、配列 |
 | 個別音声 | `GET /characters/{id}/references/{reference_id}/audio` | 200 audio/wav |
 | 一式置換 | `PUT /characters/{id}/references` | 200、新しい一覧 |
+| 個別削除 | `DELETE /characters/{id}/references/{reference_id}` | 200、残った一覧 |
+| トリミング置換 | `PATCH /characters/{id}/references/{reference_id}` | 200、更新後の一覧 |
 
 一覧項目は `{"id":"OPAQUE_ID","audio_url":"/characters/CHARACTER_ID/references/OPAQUE_ID/audio"}`。作成時の入力順で返す。PUT本文は `{"references":[{"wav_base64":"BASE64_WAV"}]}`。省略・null・空配列は422。作成と同じWAV形式・件数・容量・時間制限を適用する。
 
-入力とワーカーによる参照前処理の検証、新規ファイル保存が成功してから参照先を一括更新する。不正WAVは422 `invalid_reference`、ワーカー検証は422または503 `worker_validation_failed`、保存・更新失敗は500 `storage_error`。失敗時は元の参照先を維持し、新規ファイルを片付ける。不存在のキャラクター・現在の一覧にない参照IDは404 `not_found`。
+DELETEは最後の1本を削除できず、409 `last_reference` を返す。残った参照のIDと順序を維持する。
 
-同時更新は最後に確定した一式を採用する。成功した置換は参照IDも更新するため、以前の取得URLは404となる。受付済みジョブは受付時の参照ファイルを使い続け、新規ジョブは更新後の参照を使う。差し替え・キャラクター削除では元ファイルを削除せず、参照ファイルのGCは行わない。
+PATCH本文は `{"start_seconds":0.5,"end_seconds":2.0}`。両方とも必須の数値で、`0 ≤ start_seconds < end_seconds ≤ 元音声の長さ` とする。省略・null・範囲外・切り出し結果が1フレーム未満なら422 `invalid_reference`。開始・終了をそれぞれ直前のPCMフレーム境界へ切り下げ（終了が元音声の長さなら最終フレームまで含む）、サーバーがPCM16 WAVを切り出す。音声のアップロードは不要。サンプルレートとチャンネル数を維持し、付随メタデータは除去する。選択した参照だけを新しいIDへ置き換え、他の参照のIDと順序を維持する。
+
+PUT/PATCHは入力とワーカーによる参照前処理の検証、新規ファイル保存が成功してから参照先を一括更新する。不正WAVは422 `invalid_reference`、ワーカー検証は422または503 `worker_validation_failed`、保存・更新失敗は500 `storage_error`。失敗時は元の参照先を維持し、新規ファイルを片付ける。不存在のキャラクター・現在の一覧にない参照IDは404 `not_found`。
+
+PUT/PATCHの検証中に参照一覧が変更された場合は409 `reference_conflict` とし、現在の一覧を維持する。クライアントは一覧を取得し直してから操作する。削除・置換された参照の以前の取得URLは404となる。受付済みジョブは受付時の参照ファイルを使い続け、新規ジョブは更新後の参照を使う。差し替え・個別削除・キャラクター削除では元ファイルを削除せず、参照ファイルのGCは行わない。
