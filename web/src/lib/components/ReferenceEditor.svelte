@@ -27,6 +27,9 @@
   let range = $state<TrimRange>({ start: 0, end: 0 });
   let waveform = $state<HTMLDivElement>();
   let playing = $state(false);
+  let position = $state(0);
+  let playbackMode = $state<"normal" | "selection" | null>(null);
+  let pendingPlay: Promise<void> | undefined;
   let previewVersion = 0;
   let controller: AbortController;
   let wavesurfer: WaveSurfer | undefined;
@@ -35,6 +38,7 @@
     previewVersion++;
     wavesurfer?.pause();
     playing = false;
+    playbackMode = null;
   }
   function dispose() {
     stop();
@@ -94,6 +98,7 @@
       duration = wave.duration;
       frame = wave.frame;
       range = { start: 0, end: duration };
+      position = 0;
       const regions = RegionsPlugin.create();
       const instance = WaveSurfer.create({
         container: waveform,
@@ -101,12 +106,20 @@
         height: 140,
         waveColor: "#718bb3",
         progressColor: "#245bcc",
-        cursorColor: "#182b42",
-        interact: false,
+        cursorColor: "#b42336",
+        cursorWidth: 3,
+        interact: true,
         normalize: false,
         plugins: [regions],
       });
       wavesurfer = instance;
+      instance.on("timeupdate", (time) => {
+        if (!signal.aborted) position = time;
+      });
+      instance.on("click", (relativeX) => seek(relativeX * duration));
+      instance.on("play", () => {
+        playing = playbackMode !== null;
+      });
       instance.on("pause", () => {
         playing = false;
       });
@@ -133,9 +146,22 @@
         range = { start: updated.start, end: updated.end };
         describeHandles();
       });
+      regions.on("region-clicked", (_region, event) => {
+        if (
+          handles().some(({ element }) =>
+            element?.contains(event.target as Node),
+          )
+        )
+          return;
+        const rect = instance.getWrapper().getBoundingClientRect();
+        seek(((event.clientX - rect.left) / rect.width) * duration);
+      });
       describeHandles();
       for (const { edge, element } of handles()) {
         element?.addEventListener("keydown", (event) => key(event, edge), {
+          signal,
+        });
+        element?.addEventListener("click", (event) => event.stopPropagation(), {
           signal,
         });
       }
@@ -169,18 +195,48 @@
     event.stopPropagation();
     update(edge, value);
   }
-  async function preview() {
+  function seek(time: number) {
+    if (saving || !Number.isFinite(time)) return;
+    const resume = playing && playbackMode === "normal";
+    // 通常再生はそのまま移動し、選択試聴だけ停止して終了境界を持ち越さない。
+    if (!resume) stop();
+    position = Math.max(0, Math.min(time, duration));
+    wavesurfer?.setTime(position);
+    // 再生開始待ちなら、確定した移動先から次の再生要求を開始する。
+    if (resume && pendingPlay) void startPlayback("normal");
+  }
+  async function startPlayback(mode: "normal" | "selection") {
+    if (!wavesurfer || saving) return;
+    const instance = wavesurfer;
+    const start =
+      mode === "selection" ? range.start : position >= duration ? 0 : position;
+    const end = mode === "selection" ? range.end : undefined;
     stop();
-    if (!wavesurfer) return;
     const version = previewVersion;
+    const previous = pendingPlay;
+    playbackMode = mode;
     playing = true;
     error = "";
+    const task = (async () => {
+      // play()は非同期に終了位置を設定するため、前回の完了後に次を開始する。
+      await previous?.catch(() => undefined);
+      if (version !== previewVersion || controller.signal.aborted) return;
+      instance.setTime(start);
+      await instance.play(undefined, end);
+      if (version !== previewVersion || controller.signal.aborted) {
+        instance.pause();
+        instance.setTime(instance.getCurrentTime());
+      }
+    })();
+    pendingPlay = task;
     try {
-      await wavesurfer.play(range.start, range.end);
+      await task;
     } catch (e) {
       if (version !== previewVersion) return;
       stop();
-      error = e instanceof Error ? e.message : "試聴を開始できませんでした。";
+      error = e instanceof Error ? e.message : "再生を開始できませんでした。";
+    } finally {
+      if (pendingPlay === task) pendingPlay = undefined;
     }
   }
   async function save() {
@@ -219,7 +275,49 @@
   </div>
   {#if ready}
     <div class="trim-timeline">
-      <span>0秒</span><span>{duration.toFixed(3)}秒</span>
+      <span>0秒</span><output aria-label="現在の再生位置"
+        >{position.toFixed(3)} / {duration.toFixed(3)} 秒</output
+      ><span>{duration.toFixed(3)}秒</span>
+    </div>
+    <label class="playback-position"
+      >再生位置
+      <input
+        type="range"
+        min="0"
+        max={duration}
+        step={Math.min(0.01, duration)}
+        value={position}
+        aria-valuetext={`${position.toFixed(3)}秒 / ${duration.toFixed(3)}秒`}
+        disabled={saving}
+        oninput={(event) => seek(event.currentTarget.valueAsNumber)}
+      />
+    </label>
+    <small
+      >波形のクリックやスライダーで再生位置を移動します。選択範囲の試聴中は一時停止します。</small
+    >
+    <div class="actions playback-actions">
+      <Button
+        variant="outline"
+        disabled={saving}
+        onclick={() =>
+          playing && playbackMode === "normal"
+            ? stop()
+            : startPlayback("normal")}
+        >{playing && playbackMode === "normal"
+          ? "一時停止"
+          : "現在位置から再生"}</Button
+      >
+      <Button
+        variant="outline"
+        disabled={saving}
+        onclick={() =>
+          playing && playbackMode === "selection"
+            ? stop()
+            : startPlayback("selection")}
+        >{playing && playbackMode === "selection"
+          ? "試聴を停止"
+          : "選択範囲を試聴"}</Button
+      >
     </div>
     <small
       >ハンドルにフォーカスして矢印キーで0.01秒、Shift＋矢印で1秒調整できます。</small
@@ -251,12 +349,6 @@
     </div>
     <div class="actions">
       <Button
-        variant="outline"
-        disabled={saving}
-        onclick={() => (playing ? stop() : preview())}
-        >{playing ? "試聴を停止" : "選択範囲を試聴"}</Button
-      >
-      <Button
         disabled={saving || (range.start === 0 && range.end === duration)}
         onclick={save}>{saving ? "保存中…" : "この範囲で置き換える"}</Button
       >
@@ -287,6 +379,28 @@
     border-radius: 4px;
     background: #edf2f8;
     touch-action: none;
+  }
+  .waveform :global(::part(cursor)) {
+    z-index: 5;
+    pointer-events: none;
+  }
+  .playback-position {
+    gap: 2px;
+  }
+  .playback-position input {
+    padding: 0;
+    border: 0;
+    accent-color: #b42336;
+    cursor: ew-resize;
+    height: 28px;
+  }
+  .trim-timeline output {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: #182b42;
+  }
+  .playback-actions {
+    margin-top: 14px;
   }
   .waveform :global(::part(region)) {
     border-top: 2px solid #245bcc;
