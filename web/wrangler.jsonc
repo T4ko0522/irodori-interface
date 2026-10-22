@@ -6,4 +6,8 @@
   "compatibility_flags": ["nodejs_compat"],
   "assets": { "directory": ".svelte-kit/cloudflare", "binding": "ASSETS" },
   "observability": { "enabled": true },
+  "vars": {
+    "PUBLIC_API_BASE_URL": "https://api.t4ko.com",
+    "PUBLIC_WEB_ORIGIN": "https://irodori.t4ko.com"
+  },
 }
