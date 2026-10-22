@@ -30,12 +30,14 @@
   let position = $state(0);
   let playbackMode = $state<"normal" | "selection" | null>(null);
   let pendingPlay: Promise<void> | undefined;
+  let requestedSeek: number | null = null;
   let previewVersion = 0;
   let controller: AbortController;
   let wavesurfer: WaveSurfer | undefined;
   let region: Region | undefined;
   function stop() {
     previewVersion++;
+    requestedSeek = null;
     wavesurfer?.pause();
     playing = false;
     playbackMode = null;
@@ -113,9 +115,46 @@
         plugins: [regions],
       });
       wavesurfer = instance;
+      const stopAtSelectionEnd = (time: number) => {
+        if (
+          signal.aborted ||
+          requestedSeek !== null ||
+          !playing ||
+          playbackMode !== "selection" ||
+          time < range.end
+        )
+          return false;
+        const end = range.end;
+        // 開始位置が確定してから末尾を判定し、古いtimeupdateで試聴を止めない。
+        // stopで先にmodeを解除し、setTimeが発行するtimeupdateの再入を防ぐ。
+        stop();
+        instance.setTime(end);
+        position = end;
+        return true;
+      };
       instance.on("timeupdate", (time) => {
-        if (!signal.aborted) position = time;
+        if (signal.aborted || stopAtSelectionEnd(time)) return;
+        if (requestedSeek === null) position = time;
       });
+      const media = instance.getMediaElement();
+      const settleSeek = () => {
+        if (signal.aborted || !media || requestedSeek === null) return;
+        const target = requestedSeek;
+        const tolerance = playing ? 0.05 : frame / 2;
+        if (
+          !media.seeking &&
+          Math.abs(media.currentTime - target) <= tolerance
+        ) {
+          requestedSeek = null;
+          position = media.currentTime;
+          stopAtSelectionEnd(media.currentTime);
+        } else if (!media.seeking && media.readyState >= 3) {
+          // 連続seek中の古いseekingイベントがlibraryのpendingTimeを消しても、最後の指定を再適用する。
+          instance.setTime(target);
+        }
+      };
+      media?.addEventListener("seeked", settleSeek, { signal });
+      media?.addEventListener("canplay", settleSeek, { signal });
       instance.on("click", (relativeX) => seek(relativeX * duration));
       instance.on("play", () => {
         playing = playbackMode !== null;
@@ -201,6 +240,7 @@
     // 通常再生はそのまま移動し、選択試聴だけ停止して終了境界を持ち越さない。
     if (!resume) stop();
     position = Math.max(0, Math.min(time, duration));
+    requestedSeek = position;
     wavesurfer?.setTime(position);
     // 再生開始待ちなら、確定した移動先から次の再生要求を開始する。
     if (resume && pendingPlay) void startPlayback("normal");
@@ -210,7 +250,6 @@
     const instance = wavesurfer;
     const start =
       mode === "selection" ? range.start : position >= duration ? 0 : position;
-    const end = mode === "selection" ? range.end : undefined;
     stop();
     const version = previewVersion;
     const previous = pendingPlay;
@@ -218,11 +257,14 @@
     playing = true;
     error = "";
     const task = (async () => {
-      // play()は非同期に終了位置を設定するため、前回の完了後に次を開始する。
+      // 前回の非同期playが新しい再生や停止に混ざらないよう、完了後に次を開始する。
       await previous?.catch(() => undefined);
       if (version !== previewVersion || controller.signal.aborted) return;
+      requestedSeek = start;
+      position = start;
       instance.setTime(start);
-      await instance.play(undefined, end);
+      // 末尾停止はtimeupdateで所有し、setTimeによるlibrary内終了位置の解除に依存しない。
+      await instance.play();
       if (version !== previewVersion || controller.signal.aborted) {
         instance.pause();
         instance.setTime(instance.getCurrentTime());
