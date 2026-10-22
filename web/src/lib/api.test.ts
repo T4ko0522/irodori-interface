@@ -30,3 +30,35 @@ it('参照音声の本文BlobをJSON文字列化せず署名付きでfetchに渡
   expect(headers.get('Content-Digest')).toBe(`sha-256=:${digest}:`);
   expect(headers.get('Content-Type')).toBe('application/json');
 });
+it('音声生成のリクエストIDを送信ヘッダーと署名の両方に含める', async () => {
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const api = new Api('https://api.example', { id: 'test', pem: '', key: pair.privateKey });
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await api.request(
+    '/generations',
+    'POST',
+    { text: 'こんにちは。', style_id: 'style' },
+    undefined,
+    {
+      idempotencyKey: 'generation-request-1',
+    },
+  );
+
+  const headers = new Headers(fetchMock.mock.calls[0][1]?.headers);
+  expect(headers.get('Idempotency-Key')).toBe('generation-request-1');
+  const params = headers.get('Signature-Input')?.slice(5);
+  expect(params).toContain('"content-type" "idempotency-key")');
+  const base = `"@method": POST\n"@authority": api.example\n"@path": /generations\n"@query": ?\n"content-digest": ${headers.get('Content-Digest')}\n"content-type": application/json\n"idempotency-key": generation-request-1\n"@signature-params": ${params}`;
+  const signature = headers.get('Signature');
+  expect(signature).toBeTruthy();
+  expect(
+    await crypto.subtle.verify(
+      'Ed25519',
+      pair.publicKey,
+      Buffer.from(signature!.slice(6, -1), 'base64'),
+      new TextEncoder().encode(base),
+    ),
+  ).toBe(true);
+});

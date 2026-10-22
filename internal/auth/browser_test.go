@@ -45,9 +45,13 @@ func TestBrowserSignaturesAcceptedAndTamperingReplayRevocationRejected(t *testin
 	}
 	privatePEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 	handler := a.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
-	sign := func(method, url, body, nonce string) *http.Request {
+	sign := func(method, url, body, nonce string, idempotencyKey ...string) *http.Request {
 		t.Helper()
-		input, _ := json.Marshal(map[string]any{"private_pem": privatePEM, "key_id": "browser", "url": url, "method": method, "body": body, "now": now.Unix(), "nonce": nonce})
+		data := map[string]any{"private_pem": privatePEM, "key_id": "browser", "url": url, "method": method, "body": body, "now": now.Unix(), "nonce": nonce}
+		if len(idempotencyKey) > 0 {
+			data["idempotency_key"] = idempotencyKey[0]
+		}
+		input, _ := json.Marshal(data)
 		cmd := exec.Command(node, "--experimental-strip-types", "../../web/scripts/sign-fixture.ts")
 		cmd.Stdin = bytes.NewReader(input)
 		output, err := cmd.Output()
@@ -88,6 +92,10 @@ func TestBrowserSignaturesAcceptedAndTamperingReplayRevocationRejected(t *testin
 	changedQuery := sign("GET", url, "", "browser-nonce-00000000006")
 	changedQuery.URL.RawQuery = "limit=100"
 	run(changedQuery, 401)
+	run(sign("POST", "https://api.example.com/generations", `{"text":"こんにちは。","style_id":"style"}`, "browser-generation-0000001", "generation-request-1"), 204)
+	changedKey := sign("POST", "https://api.example.com/generations", `{"text":"こんにちは。","style_id":"style"}`, "browser-generation-0000002", "generation-request-2")
+	changedKey.Header.Set("Idempotency-Key", "tampered")
+	run(changedKey, 401)
 	revoked := sign("GET", url, "", "browser-nonce-00000000004")
 	if err = a.Revoke("browser"); err != nil {
 		t.Fatal(err)

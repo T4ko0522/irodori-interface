@@ -26,7 +26,7 @@ export async function signRequest(
   url: URL,
   method: string,
   body: string | Blob = '',
-  options?: { now: number; nonce: string },
+  options?: { now?: number; nonce?: string; idempotencyKey?: string },
 ): Promise<Headers> {
   const now = options?.now ?? Math.floor(Date.now() / 1000);
   const nonce =
@@ -42,6 +42,11 @@ export async function signRequest(
   if (body) {
     components.push('content-type');
     values.push('application/json');
+  }
+  if (method.toUpperCase() === 'POST' && decodeURIComponent(url.pathname) === '/generations') {
+    if (!options?.idempotencyKey) throw new Error('音声生成のリクエストIDが必要です。');
+    components.push('idempotency-key');
+    values.push(options.idempotencyKey);
   }
   const params = `(${components.map((x) => `"${x}"`).join(' ')});created=${now};expires=${now + 300};nonce="${nonce}";keyid="${credential.id}";alg="ed25519"`;
   const base = components
@@ -59,6 +64,7 @@ export async function signRequest(
     Signature: `sig1=:${base64(new Uint8Array(signature))}:`,
   });
   if (body) headers.set('Content-Type', 'application/json');
+  if (options?.idempotencyKey) headers.set('Idempotency-Key', options.idempotencyKey);
   return headers;
 }
 export function readSavedKey(storage: Pick<Storage, 'getItem'>): SavedKey | null {

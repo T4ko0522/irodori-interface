@@ -41,6 +41,7 @@ it('生成本文とIdempotency-Keyを署名付きPOSTで送り受理IDと状態�
         path: req.url,
         key: req.headers['idempotency-key'],
         signature: req.headers.signature,
+        signatureInput: req.headers['signature-input'],
         body: JSON.parse(body),
       };
       res.writeHead(202, { 'Content-Type': 'application/json' });
@@ -58,6 +59,7 @@ it('生成本文とIdempotency-Keyを署名付きPOSTで送り受理IDと状態�
     path: '/generations',
     key: expect.stringMatching(/^[!-~]{1,128}$/),
     signature: expect.stringMatching(/^sig1=:/),
+    signatureInput: expect.stringContaining('"content-type" "idempotency-key")'),
     body: { text: 'こんにちは', character_id: 'voice', style_id: 'calm' },
   });
 });
