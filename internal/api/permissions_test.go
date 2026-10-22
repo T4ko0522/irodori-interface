@@ -76,12 +76,13 @@ func TestSignedGenerationKeyPermissions(t *testing.T) {
 	}
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/characters"}, {"PATCH", base}, {"DELETE", base},
-		{"GET", base + "/references"}, {"PUT", base + "/references"},
+		{"GET", base + "/references"}, {"PUT", base + "/references"}, {"POST", base + "/references"},
 		{"DELETE", base + "/references/ref"}, {"PATCH", base + "/references/ref"}, {"GET", base + "/references/ref/audio"},
 		{"POST", base + "/styles"}, {"PATCH", base + "/styles/" + c.DefaultStyleID}, {"DELETE", base + "/styles/" + c.DefaultStyleID},
 	} {
 		request("one", tc.method, tc.path, nil, 403)
 	}
+	request("admin", "POST", base+"/references", referenceBody(), 201)
 	ids := []string{}
 	for _, key := range []string{"one", "two", "one", "two", "one"} {
 		j := request(key, "POST", "/generations", map[string]any{"character_id": c.ID, "text": "test"}, 202)

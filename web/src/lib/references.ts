@@ -15,8 +15,14 @@ export function referenceBody(
   parts.push(']}');
   return new Blob(parts, { type: 'application/json' });
 }
-export async function readReferences(files: File[]): Promise<WavUpload[]> {
-  if (files.length < 1 || files.length > 4) throw new Error('参照WAVは1〜4本選んでください。');
+export function validateReferenceCount(count: number, maxFiles = 4): void {
+  const limit = Math.min(4, Math.max(0, maxFiles));
+  if (limit === 0)
+    throw new Error('参照音声は上限4本です。追加するには既存の音声を削除してください。');
+  if (count < 1 || count > limit) throw new Error(`参照WAVは1〜${limit}本選んでください。`);
+}
+export async function readReferences(files: File[], maxFiles = 4): Promise<WavUpload[]> {
+  validateReferenceCount(files.length, maxFiles);
   if (files.reduce((n, file) => n + file.size, 0) > 500_000_000)
     throw new Error('参照WAVの合計容量は500MB以下です。');
   const result: WavUpload[] = [];

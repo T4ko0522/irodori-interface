@@ -107,6 +107,12 @@ func removeReferences(paths []string) {
 	}
 }
 func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
+	s.updateReferences(w, r, false)
+}
+func (s *Server) addReferences(w http.ResponseWriter, r *http.Request) {
+	s.updateReferences(w, r, true)
+}
+func (s *Server) updateReferences(w http.ResponseWriter, r *http.Request, appendOnly bool) {
 	var q struct {
 		References []referenceInput `json:"references"`
 	}
@@ -125,17 +131,38 @@ func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	originalPaths := slices.Clone(c.Paths)
+	if appendOnly && len(originalPaths)+len(q.References) > 4 {
+		fail(w, 422, "invalid_reference")
+		return
+	}
 	paths, status, code := s.prepareReferences(q.References)
 	if status != 0 {
 		fail(w, status, code)
 		return
 	}
+	newPaths := paths
 	committed := false
 	defer func() {
 		if !committed {
-			removeReferences(paths)
+			removeReferences(newPaths)
 		}
 	}()
+	if appendOnly {
+		paths = append(slices.Clone(originalPaths), newPaths...)
+		var total int64
+		for _, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil {
+				fail(w, 500, "storage_error")
+				return
+			}
+			total += info.Size()
+			if total > limits.ReferenceBytes {
+				fail(w, 422, "invalid_reference")
+				return
+			}
+		}
+	}
 	var validation struct {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
@@ -167,7 +194,11 @@ func (s *Server) replaceReferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
-	reply(w, 200, referenceList(c))
+	status = http.StatusOK
+	if appendOnly {
+		status = http.StatusCreated
+	}
+	reply(w, status, referenceList(c))
 }
 
 func referenceIndex(c storedCharacter, rid string) int {

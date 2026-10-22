@@ -1,5 +1,5 @@
 import { it, expect } from 'vite-plus/test';
-import { readReferences, referenceBody } from './references';
+import { readReferences, referenceBody, validateReferenceCount } from './references';
 function wav(dataSize = 16000) {
   const bytes = new Uint8Array(dataSize + 44);
   const view = new DataView(bytes.buffer);
@@ -103,3 +103,14 @@ it.each([{ sizes: [500_000_001] }, { sizes: [250_000_000, 250_000_001] }])(
     await expect(readReferences(files)).rejects.toThrow('参照WAVの合計容量は500MB以下です。');
   },
 );
+
+it('追加時は残り本数を超えるWAVを読み込み前に拒否する', async () => {
+  await expect(readReferences([wav(), wav()], 1)).rejects.toThrow('1〜1本');
+});
+it('残り枠以内なら追加音声だけを読み込める', async () => {
+  await expect(readReferences([wav(), wav()], 2)).resolves.toHaveLength(2);
+});
+it('保存時に残り本数が減っていた場合は追加件数を再検証する', () => {
+  expect(() => validateReferenceCount(2, 1)).toThrow('1〜1本');
+  expect(() => validateReferenceCount(1, 0)).toThrow('上限4本');
+});

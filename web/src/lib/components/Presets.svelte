@@ -12,7 +12,11 @@
   import ReferenceFiles from "./ReferenceFiles.svelte";
   import ReferenceEditor from "./ReferenceEditor.svelte";
   import type { TrimRange } from "#lib/waveform.ts";
-  import { referenceBody, type WavUpload } from "#lib/references.ts";
+  import {
+    referenceBody,
+    validateReferenceCount,
+    type WavUpload,
+  } from "#lib/references.ts";
   let {
     api,
     onbusychange,
@@ -34,6 +38,9 @@
   let defaultStyle = $state("");
   let uploads = $state<WavUpload[]>([]);
   let replacements = $state<WavUpload[]>([]);
+  let addingReferences = $state(false);
+  let additions = $state<WavUpload[]>([]);
+  const remainingReferences = $derived(Math.max(0, 4 - references.length));
   let styleEdit = $state<string | null>(null);
   let styleName = $state("");
   let styleCaption = $state("");
@@ -70,6 +77,8 @@
   }
   async function open(character: Character) {
     referenceEdit = null;
+    addingReferences = false;
+    additions = [];
     const version = ++selection;
     audio.clear();
     audioUrl = "";
@@ -113,6 +122,8 @@
   }
   function create() {
     referenceEdit = null;
+    addingReferences = false;
+    additions = [];
     selection++;
     selected = null;
     creating = true;
@@ -261,6 +272,33 @@
       replacements = [];
     }, "参照音声を差し替えました。");
   }
+  function startAddingReferences() {
+    if (busy || loading || !canManage || remainingReferences < 1) return;
+    player?.pause();
+    audio.clear();
+    audioUrl = "";
+    additions = [];
+    addingReferences = true;
+    error = "";
+    success = "";
+  }
+  async function addReferences() {
+    if (!selected || !canManage || !addingReferences || busy) return;
+    const path = `${characterPath(selected.id)}/references`;
+    await mutate(async () => {
+      validateReferenceCount(additions.length, remainingReferences);
+      const result = await api.json<Reference[]>(
+        path,
+        "POST",
+        referenceBody(additions),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      references = result;
+      additions = [];
+      addingReferences = false;
+    }, "参照音声を追加しました。");
+  }
   function editReference(reference: Reference) {
     player?.pause();
     audio.clear();
@@ -359,6 +397,8 @@
       disabled={busy}
       onclick={() => {
         referenceEdit = null;
+        addingReferences = false;
+        additions = [];
         selection++;
         selected = null;
         creating = false;
@@ -454,7 +494,7 @@
       {#if canManage}<Button
           variant="outline"
           onclick={edit}
-          disabled={busy || loading}>編集</Button
+          disabled={busy || loading || addingReferences}>編集</Button
         >{/if}
     </div>
     <p>
@@ -468,7 +508,7 @@
     {#if canManage}<Button
         variant="destructive"
         onclick={removeCharacter}
-        disabled={busy}>「{selected.name}」を削除</Button
+        disabled={busy || addingReferences}>「{selected.name}」を削除</Button
       >{/if}
   </section>
 {:else}
@@ -523,7 +563,8 @@
       {#if canManage}<Button
           variant="outline"
           onclick={() => editStyle()}
-          disabled={busy || loading || editing}>スタイルを追加</Button
+          disabled={busy || loading || editing || addingReferences}
+          >スタイルを追加</Button
         >{/if}
     </div>
     {#if canManage && styleEdit !== null}
@@ -578,7 +619,7 @@
                   size="sm"
                   variant="outline"
                   onclick={() => editStyle(style)}
-                  disabled={busy || editing}>編集</Button
+                  disabled={busy || editing || addingReferences}>編集</Button
                 >
                 <Button
                   size="sm"
@@ -586,6 +627,7 @@
                   onclick={() => removeStyle(style)}
                   disabled={busy ||
                     editing ||
+                    addingReferences ||
                     style.id === selected.default_style_id}>削除</Button
                 >
               </div>{/if}
@@ -595,7 +637,26 @@
     {/if}
   </section>
   {#if canManage}<section class="panel">
-      <h2>参照音声</h2>
+      <div class="toolbar">
+        <h2>参照音声 <small>（{references.length}/4本）</small></h2>
+        <Button
+          variant="outline"
+          onclick={startAddingReferences}
+          disabled={busy ||
+            loading ||
+            addingReferences ||
+            referenceEdit !== null ||
+            editing ||
+            styleEdit !== null ||
+            replacements.length > 0 ||
+            remainingReferences === 0}>参照音声を追加</Button
+        >
+      </div>
+      {#if !loading && remainingReferences === 0}
+        <p class="muted">
+          参照音声は上限の4本です。追加するには既存の音声を削除してください。
+        </p>
+      {/if}
       <p class="muted">
         この声のもとになる音声です。変更は今後受け付ける生成に反映されます。参照音声は最低1本必要です。
       </p>
@@ -619,8 +680,10 @@
                   size="sm"
                   variant="outline"
                   onclick={() => editReference(reference)}
-                  disabled={busy || loading || referenceEdit !== null}
-                  >トリミング</Button
+                  disabled={busy ||
+                    loading ||
+                    referenceEdit !== null ||
+                    addingReferences}>トリミング</Button
                 >
                 <Button
                   size="sm"
@@ -629,6 +692,7 @@
                   disabled={busy ||
                     loading ||
                     referenceEdit !== null ||
+                    addingReferences ||
                     references.length <= 1}>削除</Button
                 >
               </div>
@@ -657,11 +721,50 @@
           </div>
         {/each}
       </div>
+      {#if addingReferences}
+        <form
+          class="fields"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void addReferences();
+          }}
+        >
+          <h3>参照音声を追加</h3>
+          <p class="muted">
+            既存の音声を残して、あと{remainingReferences}本追加できます。
+          </p>
+          <ReferenceFiles
+            bind:value={additions}
+            label="追加する参照WAV"
+            maxFiles={remainingReferences}
+            disabled={busy}
+            hint="既存の音声と合わせて合計500MB以下。合計容量はサーバーで確認します。"
+          />
+          <div class="actions">
+            <Button
+              type="submit"
+              disabled={busy ||
+                !additions.length ||
+                additions.length > remainingReferences}
+              >{busy ? "追加中…" : "選択した音声を追加"}</Button
+            >
+            <Button
+              variant="outline"
+              disabled={busy}
+              onclick={() => {
+                additions = [];
+                addingReferences = false;
+                error = "";
+              }}>キャンセル</Button
+            >
+          </div>
+        </form>
+      {/if}
       <hr class="section-divider" />
       <h3>音声一式を差し替える</h3>
       <ReferenceFiles
         bind:value={replacements}
-        disabled={busy || referenceEdit !== null}
+        disabled={busy || referenceEdit !== null || addingReferences}
       />
       <div class="actions">
         <Button
@@ -669,13 +772,14 @@
           disabled={busy ||
             loading ||
             referenceEdit !== null ||
+            addingReferences ||
             !replacements.length}
         >
           {busy ? "保存中…" : "選択した音声一式に差し替え"}
         </Button>
         <Button
           variant="outline"
-          disabled={busy || !replacements.length}
+          disabled={busy || addingReferences || !replacements.length}
           onclick={() => (replacements = [])}>キャンセル</Button
         >
       </div>

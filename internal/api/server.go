@@ -192,6 +192,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("DELETE /characters/{id}", s.authorize(s.deleteCharacter, false))
 	m.HandleFunc("GET /characters/{id}/references", s.authorize(s.references, false))
 	m.HandleFunc("PUT /characters/{id}/references", s.authorize(s.replaceReferences, false))
+	m.HandleFunc("POST /characters/{id}/references", s.authorize(s.addReferences, false))
 	m.HandleFunc("DELETE /characters/{id}/references/{reference}", s.authorize(s.deleteReference, false))
 	m.HandleFunc("PATCH /characters/{id}/references/{reference}", s.authorize(s.trimReference, false))
 	m.HandleFunc("GET /characters/{id}/references/{reference}/audio", s.authorize(s.referenceAudio, false))
