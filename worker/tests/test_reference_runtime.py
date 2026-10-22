@@ -14,7 +14,13 @@ upstream = pytest.importorskip("irodori_tts.inference_runtime")
 
 class ReferenceCodec:
     sample_rate = 8000
-    model = SimpleNamespace(hop_length=8000)
+    model = SimpleNamespace(
+        hop_length=8000, encoder=torch.nn.Conv1d(1, 1, 1, stride=8000)
+    )
+
+    @staticmethod
+    def _normalize_loudness(waveform, **kwargs):
+        return waveform
 
     def encode_waveform(self, waveform, **kwargs):
         # One latent step per second keeps the fixture small and duration exact.

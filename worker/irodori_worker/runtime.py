@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 from .models import MODELS, UPSTREAM_REVISION
+from .references import encode_reference
 from .service import WorkerError
 
 
@@ -134,7 +135,9 @@ class Inference:
             digest.update(MODELS[request["model"]]["revision"].encode())
             digest.update(MODELS["codec"]["revision"].encode())
             digest.update(self.device.encode())
-            digest.update(b"normalize=-16,ensure_max=True,fp32,deterministic-v1")
+            digest.update(
+                b"normalize=-16,ensure_max=True,fp32,deterministic-windowed-v2"
+            )
             digest.update(Path(reference).read_bytes())
             target = self.cache / (digest.hexdigest() + ".pt")
             if target.is_symlink():
@@ -144,14 +147,7 @@ class Inference:
                 waveform = torch.from_numpy(data.T.copy()).unsqueeze(0)
                 with quiet_dependencies(), torch.inference_mode():
                     latent = (
-                        runtime.codec.encode_waveform(
-                            waveform,
-                            sample_rate=rate,
-                            normalize_db=-16.0,
-                            ensure_max=True,
-                        )
-                        .cpu()
-                        .squeeze(0)
+                        encode_reference(runtime.codec, waveform, rate).cpu().squeeze(0)
                     )
                 if latent.shape[0] == 0:
                     raise WorkerError("invalid_audio", "Empty reference features.", 422)
