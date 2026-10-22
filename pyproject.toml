@@ -16,9 +16,9 @@ packages = ["irodori_worker"]
 [project.optional-dependencies]
 inference = [
     "irodori-tts==0.1.0",
-    "torch==2.10.0",
-    "torchaudio==2.10.0",
-    "torchcodec==0.10.0",
+    "torch==2.14.1",
+    "torchaudio==2.11.0",
+    "torchcodec==0.17.0",
     "transformers==5.12.1",
     "dacvae==1.0.0",
     "silentcipher==1.0.5",
