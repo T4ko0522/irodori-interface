@@ -6,10 +6,6 @@
 	<string>local.irodori.api</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@NIX@</string>
-		<string>develop</string>
-		<string>path:@ROOT@</string>
-		<string>--command</string>
 		<string>@ROOT@/bin/irodori</string>
 		<string>serve</string>
 		<string>--data-dir</string>

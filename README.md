@@ -2,7 +2,7 @@
 
 このMacで動かす、日本語音声生成APIと共有プリセット管理Web UI。GoがEd25519認証・共有プリセット・SQLiteの生成キュー・音声配信とGCを担当し、Python常駐ワーカーがIrodori-TTSをMPSで実行する。
 
-[API契約](docs/api-contract.md)、[技術検証](docs/technical-validation.md)、[実装計画](docs/implementation-plan.md)、[運用と残課題](docs/operations.md)、[Web UI計画](docs/web-ui-plan.md)を参照。
+[API契約](docs/api-contract.md)、[技術検証](docs/technical-validation.md)、[実装計画](docs/implementation-plan.md)、[デプロイ手順](docs/deployment.md)、[運用と残課題](docs/operations.md)、[Web UI計画](docs/web-ui-plan.md)を参照。
 
 ## 開発と起動
 
@@ -58,7 +58,7 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
-テストはロジックのみ。配備時のオリジン・API設定と鍵削除は[運用手順](docs/operations.md)を参照。
+テストはロジックのみ。配備は[デプロイ手順](docs/deployment.md)、鍵削除と日常運用は[運用手順](docs/operations.md)を参照。
 
 ## 鍵と呼び出し
 

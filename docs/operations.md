@@ -1,6 +1,6 @@
 # ローカル運用と公開準備
 
-今回の対象は技術検証・実装・ローカル検証まで。ユーザー指定によりデプロイ、Tunnel作成・DNS変更、LaunchAgentの登録、外部PCからの疎通は実施しない。設定例は未適用。
+初回配備・Tunnel/DNS・Web配備・LaunchAgentの登録と停止は[デプロイ手順](deployment.md)を参照。設定例は未適用で、外部PCからの疎通も未検証。
 
 ## データと準備状態
 
@@ -29,18 +29,6 @@ uv run --locked --extra inference python scripts/smoke_api.py \
 
 参照音声は[技術検証](technical-validation.md)のプローブで生成した合成音声を使う。smokeは一時データ・テスト鍵・一時ポートで実行し、既存APIへ接続しない。4設定の生成、別鍵からの取得、冪等性、失効を確認し、data/api-smokeにWAVとreport.jsonを残す。テスト鍵・一時SQLite・プロセスは終了時に片付ける。繰り返し生成した検証WAVは通常サーバーのGC対象外なので、不要になったら手動削除する。
 
-## 公開時に行う作業
-
-`deploy/launchd/*.plist.example` と `deploy/cloudflared.yml.example` は設定例。`@ROOT@`=リリース配置、`@DATA@`=永続データ、`@MODELS@`=manifestの場所、`@NIX@`= `command -v nix` の絶対パス、`@AUTHORITY@`=APIホスト名、`@WEB_ORIGINS@`=許可するWebオリジンのカンマ区切り（Webを使わない場合は空文字）を実環境に置き換える。cloudflaredには別途実行ファイル・Tunnel設定・認証ファイルの絶対パスを指定する。
-
-- LaunchAgentのログ先data/logsを作り、ログのローテーションと空き容量監視を用意する。入力・音声・秘密鍵をログへ追加しない。
-- worker→API→Tunnelの順で手動起動し、モデルのvalidate、署名付き生成・取得、未認証拒否を確認する。
-- Tunnelは外部Hostを保持する。`--authority`を公開ホスト名と一致させ、転送先は127.0.0.1:8080にする。
-- LaunchAgentの再起動、Mac再起動後のログイン、スリープ無効の運用を確認する。LaunchAgentはログインユーザーのセッションで起動する。
-- 別PCから4設定を生成・聴取し、期限・失効・障害時の挙動を確認して公開可否を判断する。
-
-このチェックは本実装の完了条件に含めず、将来デプロイを依頼する際に実施する。
-
 ## 更新と復旧
 
 1. 対象タグのCI成功とチェックサムを確認し、新しいリリース用ディレクトリへ展開する。タグworkflowは通常検証とmacOSのimport確認に成功した同一コミットから成果物を作る。
@@ -60,15 +48,9 @@ uv run --locked --extra inference python scripts/smoke_api.py \
 - 長時間負荷、長文、サーバー上限の調整、モデル切り替え時のピークメモリ、OS再起動を伴う耐久確認は未実施。初期上限はAPI契約に記載した。
 - 実行中推論の即時中断、ユーザー別分離は提供しない。
 
-## Web UIの開発・配備設定
+## Web UIの運用
 
-WebはAPIと別のCloudflare Workerへ配備する。以下は設定手順であり、実デプロイ・Tunnel・DNS設定は未実施。
-
-1. `nix develop`、`npm --prefix web ci` を実行する。
-2. `web/.env.example` を `web/.env` にコピーし、`PUBLIC_API_BASE_URL` をAPIの公開オリジン（例: `https://api.example.com`）にする。パス・query・認証情報は含めない。ビルド時にAPI接続先とCSPへ反映するため、変更時は再ビルドする。
-3. `PUBLIC_WEB_ORIGIN` にWebの公開オリジンを設定し、`web/wrangler.jsonc` のWorker名を決める。初回はWorkersの割当URLを使い、ドメイン決定後にCloudflareでカスタムドメインを設定する。
-4. APIに `--authority api.example.com --cors-origins https://irodori-web.example.workers.dev` を設定する。独自ドメインへ切り替える際は許可Webオリジンも置き換える。複数許可する場合はカンマ区切り。Tunnelは外部Hostを保持する。
-5. `npm --prefix web run check`、`npm --prefix web test`、`npm --prefix web run build` で検証する。配備の依頼を受けた際は、認証済みCloudflare環境で `cd web`、`npx wrangler deploy` を実行する。
+公開オリジン・APIのCORS・ビルドと配備は[デプロイ手順](deployment.md#6-web-uiをcloudflare-workersへ配備する)を参照。
 
 ローカルではAPIのauthorityを `localhost:8080`、CORSを `http://localhost:5173`、WebのAPI接続先を `http://localhost:8080` に揃える。ブラウザーのWeb CryptoにはHTTPSまたはlocalhostの安全なコンテキストが必要。
 

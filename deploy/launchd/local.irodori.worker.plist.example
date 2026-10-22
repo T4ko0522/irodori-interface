@@ -8,7 +8,7 @@
 	<array>
 		<string>@NIX@</string>
 		<string>develop</string>
-		<string>path:@ROOT@</string>
+		<string>@ROOT@</string>
 		<string>--command</string>
 		<string>uv</string>
 		<string>run</string>
