@@ -21,6 +21,12 @@ function wav(samples: number[], channels = 1) {
   return data;
 }
 describe('参照音声の波形', () => {
+  it('長い音声も表示用の400点に集約し、長さは全フレームから保つ', () => {
+    const result = readWaveform(wav(Array.from({ length: 80_000 }, () => 16384)));
+    expect(result.duration).toBe(10);
+    expect(result.peaks).toHaveLength(400);
+    expect(new Set(result.peaks)).toEqual(new Set([0.5]));
+  });
   it('壊れたWAVは編集を開始せずエラーにする', () => {
     expect(() => readWaveform(new ArrayBuffer(12))).toThrow('PCM16 WAV');
     const data = wav([1, 2]);
