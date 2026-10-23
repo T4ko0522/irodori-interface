@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { Button } from "#lib/components/ui/button/index.ts";
-  import { Api, characterPath, type Character, type Style } from "#lib/api.ts";
+  import {
+    Api,
+    ApiError,
+    characterPath,
+    type Character,
+    type Style,
+  } from "#lib/api.ts";
   import {
     GenerationRequest,
     type GenerationJob,
@@ -298,9 +304,7 @@
       <p>リクエストID: <code>{job.id}</code></p>
       <p role="status">状態: {states[job.state]}</p>
       {#if job.state === "failed"}<p class="error" role="alert">
-          音声生成に失敗しました。{job.error_code
-            ? `（${job.error_code}）`
-            : ""}
+          {new ApiError(500, job.error_code ?? "synthesis_failed").message}
         </p>{/if}
       {#if job.state === "queued" || job.state === "running"}
         <p class="muted">「状態を更新」で完了を確認できます。</p>

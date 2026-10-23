@@ -86,12 +86,13 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 
 `POST /generations` は202と `Location: /generations/{id}`、ジョブ表現を返す。
 
-- 必須はtext、character_id。textは1〜1000文字、さらにモデルtoken上限を検証する。captionもtoken上限を検証し、黙って切り詰めない。
+- 必須はtext、character_id。textは1〜1000文字。正規化後の本文がモデルtoken上限を超える場合は自動分割して生成し、音声を結合する。captionは分割せずtoken上限を検証する。
 - style_id省略時はキャラクターの既定スタイル。モデル省略時は `small-mf`、steps省略時はMF=8 / Small=40。MFは4/8/16、Smallは40のみ。
-- max_secondsは1〜120の整数（秒）、省略時は30。文章から自動予測する音声長の上限で、指定秒数に固定するものではない。範囲外は422 `invalid_max_seconds`、小数や文字列は400 `invalid_json`。
+- max_secondsは1〜120の整数（秒）、省略時は30。文章から自動予測する音声長の上限で、指定秒数に固定するものではない。分割時は結合後の合計時間にも適用し、超過時は途中で切り捨てず失敗する。範囲外は422 `invalid_max_seconds`、小数や文字列は400 `invalid_json`。
 - seedは0〜2^63-1。省略時に乱数を決定して記録する。captionと参照・キャラクター/スタイル名・モデル設定を受付時に固定する。
 - 初期待機上限16件（`--queue-limit`で変更可）、同時推論1件。ワーカー呼び出し上限300秒。モデル切り替えは旧runtimeを解放してからロードする。
 - `Idempotency-Key` は1〜128文字の可視ASCII。鍵IDと操作の範囲で24時間保持し、同じraw本文なら同じjobを202で返す。異なる本文は409。jobがGC済みなら410。同じ内容でもJSON表記が異なれば別本文と扱う。
+- 受付時のワーカー入力エラーは422と具体的code（`caption_token_limit`、`text_token_limit`、`invalid_normalized_text`、`invalid_audio`）を返す。生成後の合計時間超過はジョブの `error_code: audio_duration_limit`、推論失敗は `inference_failed` となる。未知・不正なワーカー応答は汎用codeへ置き換え、メッセージや内部パスは公開しない。
 - 通信失敗・503・429は待機して再試行できる。再送時は新しいnonceと署名、同じ冪等キー・本文を使用する。指数バックオフを用い、状態確認は2秒以上空ける。
 
 | 操作 | パス | 成功・制約 |

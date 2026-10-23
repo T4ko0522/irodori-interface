@@ -276,10 +276,13 @@ func (s *Server) createCharacter(w http.ResponseWriter, r *http.Request) {
 		for _, p := range c.Paths {
 			_ = os.Remove(p)
 		}
+		code := "worker_validation_failed"
 		if status != 422 {
 			status = 503
+		} else {
+			code = workerErrorCode(err, code)
 		}
-		fail(w, status, "worker_validation_failed")
+		fail(w, status, code)
 		return
 	}
 

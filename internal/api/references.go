@@ -169,10 +169,13 @@ func (s *Server) updateReferences(w http.ResponseWriter, r *http.Request, append
 	}
 	status, err = s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, MaxSeconds: 30, Seed: 42, References: paths}, &validation)
 	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
+		code := "worker_validation_failed"
 		if status != 422 {
 			status = 503
+		} else {
+			code = workerErrorCode(err, code)
 		}
-		fail(w, status, "worker_validation_failed")
+		fail(w, status, code)
 		return
 	}
 	s.mu.Lock()
@@ -283,10 +286,13 @@ func (s *Server) trimReference(w http.ResponseWriter, r *http.Request) {
 	}
 	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, MaxSeconds: 30, Seed: 42, References: paths}, &validation)
 	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
+		code := "worker_validation_failed"
 		if status != 422 {
 			status = 503
+		} else {
+			code = workerErrorCode(err, code)
 		}
-		fail(w, status, "worker_validation_failed")
+		fail(w, status, code)
 		return
 	}
 	s.mu.Lock()

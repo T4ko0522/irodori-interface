@@ -38,6 +38,8 @@ class ReferenceRuntime(upstream.InferenceRuntime):
         self.model_device = torch.device("cpu")
         self.codec = ReferenceCodec()
         self.default_max_ref_seconds = 30
+        self.default_text_max_len = 256
+        self.tokenizer = SimpleNamespace(encode=lambda text: torch.zeros(len(text) + 1))
 
     def synthesize(self, request):
         self.sampling_request = request

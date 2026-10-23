@@ -112,6 +112,19 @@ func (s *Server) present(j *Job) Job {
 	v.StatusURL = "/generations/" + j.ID
 	return v
 }
+
+type workerFailure struct{ code string }
+
+func (e *workerFailure) Error() string { return e.code }
+
+func workerErrorCode(err error, fallback string) string {
+	var failure *workerFailure
+	if errors.As(err, &failure) {
+		return failure.code
+	}
+	return fallback
+}
+
 func (s *Server) worker(ctx context.Context, route string, in inference, out any) (int, error) {
 	b, _ := json.Marshal(in)
 	req, e := http.NewRequestWithContext(ctx, "POST", "http://worker"+route, bytes.NewReader(b))
@@ -125,6 +138,16 @@ func (s *Server) worker(ctx context.Context, route string, in inference, out any
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		var failure struct {
+			Code string `json:"code"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
+		if decoder.Decode(&failure) == nil && decoder.Decode(new(any)) == io.EOF {
+			switch failure.Code {
+			case "caption_token_limit", "text_token_limit", "invalid_normalized_text", "audio_duration_limit", "invalid_audio", "inference_failed":
+				return resp.StatusCode, &workerFailure{code: failure.Code}
+			}
+		}
 		return resp.StatusCode, errors.New("worker rejected input")
 	}
 	d := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
@@ -264,10 +287,13 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if validationErr != nil {
+			code := "worker_validation_failed"
 			if status != 422 {
 				status = 503
+			} else {
+				code = workerErrorCode(validationErr, code)
 			}
-			fail(w, status, "worker_validation_failed")
+			fail(w, status, code)
 			return
 		}
 		if validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
@@ -590,7 +616,7 @@ func (s *Server) process(ctx context.Context) (bool, error) {
 		j.State = "succeeded"
 	} else {
 		j.State = "failed"
-		j.ErrorCode = "synthesis_failed"
+		j.ErrorCode = workerErrorCode(e, "synthesis_failed")
 		_ = os.Remove(in.OutputPath)
 	}
 	reported := false

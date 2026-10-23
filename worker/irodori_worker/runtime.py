@@ -11,6 +11,7 @@ from unittest.mock import patch
 from .models import MODELS, UPSTREAM_REVISION
 from .references import encode_reference
 from .service import WorkerError
+from .text_chunks import split_text
 
 
 @contextlib.contextmanager
@@ -37,19 +38,15 @@ def check_imports():
 
 def token_counts(runtime: Any, normalized_text: str, caption: str) -> dict[str, int]:
     """Count the exact untruncated upstream tokens, including its BOS token."""
-    if not normalized_text.strip():
-        raise WorkerError("invalid_request", "Text is empty after normalization.", 422)
+    split_text(runtime.tokenizer, normalized_text, runtime.default_text_max_len)
     text_tokens = int(runtime.tokenizer.encode(normalized_text).numel())
     caption_tokens = (
         int(runtime.caption_tokenizer.encode(caption.strip()).numel())
         if runtime.caption_tokenizer is not None
         else 0
     )
-    if (
-        text_tokens > runtime.default_text_max_len
-        or caption_tokens > runtime.default_caption_max_len
-    ):
-        raise WorkerError("token_limit", "Token limit exceeded.", 422)
+    if caption_tokens > runtime.default_caption_max_len:
+        raise WorkerError("caption_token_limit", "Caption token limit exceeded.", 422)
     return {"text_tokens": text_tokens, "caption_tokens": caption_tokens}
 
 
@@ -169,26 +166,61 @@ class Inference:
         return counts
 
     def synthesize(self, request: dict[str, Any]) -> dict[str, int]:
+        import numpy as np
         import soundfile as sf
         import torch
-        from irodori_tts.inference_runtime import SamplingRequest
+        from irodori_tts import inference_runtime as upstream
+        from irodori_tts.text_normalization import normalize_text
 
+        normalized = normalize_text(request["text"]).strip()
+        chunks = split_text(
+            self.runtime.tokenizer, normalized, self.runtime.default_text_max_len
+        )
+        waveforms = []
+        frames = 0
+        sample_rate = None
         with quiet_dependencies():
-            result = self.runtime.synthesize(
-                SamplingRequest(
-                    text=request["text"],
-                    caption=request["caption"],
-                    ref_latents=self.features(request),
-                    # None restores the checkpoint default; zero disables trimming.
-                    max_ref_seconds=0,
-                    num_steps=request["steps"],
-                    max_seconds=request["max_seconds"],
-                    seed=request["seed"],
-                )
-            )
-            if result.audio.numel() == 0 or not torch.isfinite(result.audio).all():
-                raise WorkerError("inference_failed", "Invalid generated audio.", 500)
-            waveform = result.audio.detach().float().cpu().reshape(-1).numpy()
+            references = self.features(request)
+            for chunk in chunks:
+                # The serial worker has normalized the full text before splitting.
+                # The pinned upstream normalizer is not idempotent; bypass only
+                # its second pass, restoring the module symbol even on failure.
+                with patch.object(upstream, "normalize_text", lambda text: text):
+                    result = self.runtime.synthesize(
+                        upstream.SamplingRequest(
+                            text=chunk,
+                            caption=request["caption"],
+                            ref_latents=references,
+                            # Zero disables reference trimming.
+                            max_ref_seconds=0,
+                            num_steps=request["steps"],
+                            max_seconds=request["max_seconds"],
+                            seed=request["seed"],
+                        )
+                    )
+                if result.audio.numel() == 0 or not torch.isfinite(result.audio).all():
+                    raise WorkerError(
+                        "inference_failed", "Invalid generated audio.", 500
+                    )
+                if (
+                    not isinstance(result.sample_rate, int)
+                    or result.sample_rate <= 0
+                    or (sample_rate is not None and result.sample_rate != sample_rate)
+                ):
+                    raise WorkerError("inference_failed", "Invalid sample rate.", 500)
+                sample_rate = result.sample_rate
+                waveform = result.audio.detach().float().cpu().reshape(-1).numpy()
+                frames += len(waveform)
+                if frames > request["max_seconds"] * sample_rate:
+                    raise WorkerError(
+                        "audio_duration_limit",
+                        "Generated audio exceeds the requested total duration limit.",
+                        422,
+                    )
+                waveforms.append(waveform)
+                del result
+            assert sample_rate is not None  # split_text always returns nonempty chunks.
+            waveform = np.concatenate(waveforms)
             path = request["output_path"]
             # Exclusive creation and no symlink following, including final write.
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -197,11 +229,11 @@ class Inference:
                     sf.write(
                         output,
                         waveform,
-                        result.sample_rate,
+                        sample_rate,
                         format="WAV",
                         subtype="PCM_16",
                     )
             except Exception:
                 Path(path).unlink(missing_ok=True)
                 raise
-        return {"sample_rate": result.sample_rate, "frames": len(waveform)}
+        return {"sample_rate": sample_rate, "frames": frames}

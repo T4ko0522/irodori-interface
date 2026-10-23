@@ -1,5 +1,5 @@
 import { afterEach, it, expect, vi } from 'vite-plus/test';
-import { Api, canPlay, type Generation } from './api';
+import { Api, ApiError, canPlay, type Generation } from './api';
 import { referenceBody } from './references';
 afterEach(() => vi.unstubAllGlobals());
 it('有効期限の到達時点で再生不可にする', () => {
@@ -61,4 +61,45 @@ it('音声生成のリクエストIDを送信ヘッダーと署名の両方に�
       new TextEncoder().encode(base),
     ),
   ).toBe(true);
+});
+
+it.each([
+  ['caption_token_limit', 'スタイルの説明が長すぎます。説明を短くして再試行してください。'],
+  ['text_token_limit', '読み上げ本文を分割できません。本文を短くするか、表記を見直してください。'],
+  ['invalid_normalized_text', '読み上げできる文字がありません。本文を見直してください。'],
+  [
+    'audio_duration_limit',
+    '生成した音声が最大音声長を超えました。上限を増やすか、本文を短くしてください。',
+  ],
+  ['invalid_audio', '参照音声を読み込めません。音声ファイルを確認してください。'],
+  ['inference_failed', '音声生成に失敗しました。時間をおいて再試行してください。'],
+])('生成失敗 %s の理由と対処を表示する', (code, message) => {
+  expect(new ApiError(422, code).message).toBe(message);
+});
+
+it('APIのエラー本文からコードを使い、内部メッセージを表示しない', async () => {
+  const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const api = new Api('https://api.example', { id: 'test', pem: '', key: pair.privateKey });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          code: 'caption_token_limit',
+          message: 'secret /private/model/path',
+        },
+        { status: 422 },
+      ),
+    ),
+  );
+
+  await expect(
+    api.json('/generations', 'POST', { text: '本文' }, undefined, {
+      idempotencyKey: 'caption-error',
+    }),
+  ).rejects.toMatchObject({
+    status: 422,
+    code: 'caption_token_limit',
+    message: 'スタイルの説明が長すぎます。説明を短くして再試行してください。',
+  });
 });
