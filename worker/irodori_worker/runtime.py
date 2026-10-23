@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from .model_text import prepare_model_text
 from .models import MODELS, UPSTREAM_REVISION
 from .references import encode_reference
 from .service import WorkerError
@@ -158,9 +159,7 @@ class Inference:
     def validate(self, request: dict[str, Any]) -> dict[str, int]:
         with quiet_dependencies():
             runtime = self.load(request["model"])
-            from irodori_tts.text_normalization import normalize_text
-
-            normalized = normalize_text(request["text"]).strip()
+            normalized = prepare_model_text(request["text"])
             counts = token_counts(runtime, normalized, request["caption"])
             self.features(request)
         return counts
@@ -170,9 +169,8 @@ class Inference:
         import soundfile as sf
         import torch
         from irodori_tts import inference_runtime as upstream
-        from irodori_tts.text_normalization import normalize_text
 
-        normalized = normalize_text(request["text"]).strip()
+        normalized = prepare_model_text(request["text"])
         chunks = split_text(
             self.runtime.tokenizer, normalized, self.runtime.default_text_max_len
         )

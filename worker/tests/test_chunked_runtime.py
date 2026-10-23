@@ -130,3 +130,38 @@ def test_upstream_receives_once_normalized_text_and_restores_normalizer(
         inference.synthesize(request)
     assert received == [expected]
     assert upstream.normalize_text is original
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_validation_and_synthesis_share_blank_line_cleanup(tmp_path, ending):
+    from irodori_tts import inference_runtime as upstream
+
+    validated_texts = []
+    synthesized_texts = []
+
+    class ObservedTokenizer(Tokenizer):
+        def encode(self, text):
+            validated_texts.append(text)
+            return super().encode(text)
+
+    class ObservedRuntime(Runtime):
+        default_text_max_len = 256
+        default_caption_max_len = 512
+        caption_tokenizer = Tokenizer()
+        tokenizer = ObservedTokenizer()
+
+        def synthesize(self, request):
+            synthesized_texts.append(upstream.normalize_text(request.text).strip())
+            return super().synthesize(request)
+
+    inference, request, _, _ = prepare(tmp_path, [])
+    inference.runtime = ObservedRuntime([([0.1], 4)])
+    inference.load = lambda model: inference.runtime
+    original = f"前。{ending} {ending}\t{ending}　{ending}[n]{ending}後。"
+    request["text"] = original
+    expected = f"前。{ending}後。"
+    assert inference.validate(request)["text_tokens"] == len(expected) + 1
+    assert validated_texts and all(text == expected for text in validated_texts)
+    inference.synthesize(request)
+    assert synthesized_texts == [expected]
+    assert request["text"] == original
