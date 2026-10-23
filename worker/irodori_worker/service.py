@@ -55,7 +55,15 @@ class Service:
             raise WorkerError("not_found", "Unknown endpoint.", 404)
         if not isinstance(request, dict):
             raise WorkerError("invalid_request", "Expected a JSON object.")
-        fields = {"text", "caption", "model", "steps", "seed", "references"}
+        fields = {
+            "text",
+            "caption",
+            "model",
+            "steps",
+            "max_seconds",
+            "seed",
+            "references",
+        }
         if endpoint == "/synthesize":
             fields.add("output_path")
         if set(request) != fields:
@@ -75,6 +83,9 @@ class Service:
             or steps not in ((40,) if model == "small" else (4, 8, 16))
         ):
             raise WorkerError("invalid_request", "Invalid model or steps.")
+        max_seconds = request["max_seconds"]
+        if type(max_seconds) is not int or not 1 <= max_seconds <= 120:
+            raise WorkerError("invalid_request", "Invalid max_seconds.")
         seed = request["seed"]
         if type(seed) is not int or not -(2**63) <= seed < 2**64:
             raise WorkerError("invalid_request", "Invalid seed.")

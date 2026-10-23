@@ -17,6 +17,8 @@
   let characterId = $state("");
   let styleId = $state("");
   let text = $state("");
+  let maxSeconds = $state<number | undefined>(30);
+  let steps = $state(8);
   let loading = $state(true);
   let stylesLoading = $state(false);
   let submitting = $state(false);
@@ -38,7 +40,12 @@
     Boolean(text.trim()) &&
       length <= 1000 &&
       Boolean(characterId) &&
-      styles.length > 0,
+      styles.length > 0 &&
+      maxSeconds !== undefined &&
+      Number.isInteger(maxSeconds) &&
+      maxSeconds >= 1 &&
+      maxSeconds <= 120 &&
+      [4, 8, 16].includes(steps),
   );
   const defaultStyle = $derived(
     styles.find(
@@ -119,7 +126,15 @@
     if (result.state === "succeeded") oncomplete();
   }
   async function submit() {
-    if (submitting || refreshing || loading || stylesLoading || !valid) return;
+    if (
+      submitting ||
+      refreshing ||
+      loading ||
+      stylesLoading ||
+      !valid ||
+      maxSeconds === undefined
+    )
+      return;
     submitting = true;
     error = "";
     try {
@@ -127,6 +142,8 @@
         {
           text,
           character_id: characterId,
+          max_seconds: maxSeconds,
+          steps,
           ...(styleId ? { style_id: styleId } : {}),
         },
         controller.signal,
@@ -240,6 +257,28 @@
       <p id="generation-text-count" class:danger={length > 1000} class="muted">
         {length} / 1000文字
       </p>
+      <label
+        >最大音声長（秒）<input
+          type="number"
+          bind:value={maxSeconds}
+          min="1"
+          max="120"
+          step="1"
+          required
+          disabled={submitting}
+          aria-describedby="generation-max-seconds-help"
+        /></label
+      >
+      <p id="generation-max-seconds-help" class="muted">
+        文章から長さを自動予測し、指定した秒数を上限にします。
+      </p>
+      <label
+        >生成ステップ数<select bind:value={steps} disabled={submitting}>
+          <option value={4}>4</option>
+          <option value={8}>8</option>
+          <option value={16}>16</option>
+        </select></label
+      >
       <div class="actions">
         <Button
           type="submit"

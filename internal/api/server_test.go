@@ -194,6 +194,11 @@ func newHarness(t *testing.T, limit int) *harness {
 			w.WriteHeader(400)
 			return
 		}
+		if in.MaxSeconds < 1 || in.MaxSeconds > 120 {
+			t.Errorf("invalid worker max_seconds: %d", in.MaxSeconds)
+			w.WriteHeader(400)
+			return
+		}
 		if r.URL.Path == "/validate" {
 			h.workerMu.Lock()
 			gate, entered := h.validationGate, h.validationEntered

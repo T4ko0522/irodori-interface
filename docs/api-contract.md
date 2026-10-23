@@ -81,13 +81,14 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 ## 生成
 
 ```json
-{"text":"こんにちは。","character_id":"CHARACTER_ID","style_id":"STYLE_ID","model":"small-mf","steps":8,"seed":42}
+{"text":"こんにちは。","character_id":"CHARACTER_ID","style_id":"STYLE_ID","model":"small-mf","steps":8,"max_seconds":30,"seed":42}
 ```
 
 `POST /generations` は202と `Location: /generations/{id}`、ジョブ表現を返す。
 
 - 必須はtext、character_id。textは1〜1000文字、さらにモデルtoken上限を検証する。captionもtoken上限を検証し、黙って切り詰めない。
 - style_id省略時はキャラクターの既定スタイル。モデル省略時は `small-mf`、steps省略時はMF=8 / Small=40。MFは4/8/16、Smallは40のみ。
+- max_secondsは1〜120の整数（秒）、省略時は30。文章から自動予測する音声長の上限で、指定秒数に固定するものではない。範囲外は422 `invalid_max_seconds`、小数や文字列は400 `invalid_json`。
 - seedは0〜2^63-1。省略時に乱数を決定して記録する。captionと参照・キャラクター/スタイル名・モデル設定を受付時に固定する。
 - 初期待機上限16件（`--queue-limit`で変更可）、同時推論1件。ワーカー呼び出し上限300秒。モデル切り替えは旧runtimeを解放してからロードする。
 - `Idempotency-Key` は1〜128文字の可視ASCII。鍵IDと操作の範囲で24時間保持し、同じraw本文なら同じjobを202で返す。異なる本文は409。jobがGC済みなら410。同じ内容でもJSON表記が異なれば別本文と扱う。
@@ -102,7 +103,7 @@ Signature: sig1=:BASE64_ED25519_SIGNATURE:
 
 状態遷移は `queued → running → succeeded/failed` または `queued → cancelled`。再起動時はqueuedを復旧し、runningは `interrupted` のfailedとする。実行中キャンセルは対応しない。
 
-ジョブ表現には `id,state,text,character_id,character_name,style_id,style_name,model,steps,seed,key_id,created_at,completed_at?,expires_at?,error_code?,downloadable,status_url,audio_url?` がある。管理用鍵は全ジョブ、生成専用鍵は自分の鍵によるジョブだけをtextと生成元のkey_idを含めて読める。
+ジョブ表現には `id,state,text,character_id,character_name,style_id,style_name,model,steps,max_seconds,seed,key_id,created_at,completed_at?,expires_at?,error_code?,downloadable,status_url,audio_url?` がある。管理用鍵は全ジョブ、生成専用鍵は自分の鍵によるジョブだけをtextと生成元のkey_idを含めて読める。
 
 成功時は完了から6時間、失敗・キャンセルも終了から6時間保持。期限到達時点で音声を拒否し、起動時・60秒ごとのGCで音声→記録の順に削除する。削除失敗は再試行する。開始済みのダウンロードはファイルを開いた時点の期限判定で続行する。
 

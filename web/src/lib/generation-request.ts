@@ -1,5 +1,11 @@
 import { Api } from './api';
-export type GenerationInput = { text: string; character_id: string; style_id?: string };
+export type GenerationInput = {
+  text: string;
+  character_id: string;
+  style_id?: string;
+  max_seconds: number;
+  steps: number;
+};
 export type GenerationJob = {
   id: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -29,6 +35,12 @@ export class GenerationRequest {
       throw new Error('テキストは空白のみを避け、1〜1000文字で入力してください。');
     }
     if (!input.character_id) throw new Error('キャラクターを選択してください。');
+    if (!Number.isInteger(input.max_seconds) || input.max_seconds < 1 || input.max_seconds > 120) {
+      throw new Error('最大音声長は1〜120秒の整数で入力してください。');
+    }
+    if (![4, 8, 16].includes(input.steps)) {
+      throw new Error('生成ステップ数は4・8・16から選択してください。');
+    }
     const body = JSON.stringify(input);
     const key = this.retries.get(body) ?? crypto.randomUUID();
     this.retries.set(body, key);

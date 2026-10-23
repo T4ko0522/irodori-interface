@@ -167,7 +167,7 @@ func (s *Server) updateReferences(w http.ResponseWriter, r *http.Request, append
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
 	}
-	status, err = s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, Seed: 42, References: paths}, &validation)
+	status, err = s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, MaxSeconds: 30, Seed: 42, References: paths}, &validation)
 	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
 		if status != 422 {
 			status = 503
@@ -281,7 +281,7 @@ func (s *Server) trimReference(w http.ResponseWriter, r *http.Request) {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
 	}
-	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, Seed: 42, References: paths}, &validation)
+	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: style.Caption, Model: "small-mf", Steps: 8, MaxSeconds: 30, Seed: 42, References: paths}, &validation)
 	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil || *validation.TextTokens < 1 || *validation.CaptionTokens < 1 {
 		if status != 422 {
 			status = 503

@@ -27,6 +27,7 @@ type inference struct {
 	Caption    string   `json:"caption"`
 	Model      string   `json:"model"`
 	Steps      int      `json:"steps"`
+	MaxSeconds int      `json:"max_seconds"`
 	Seed       int64    `json:"seed"`
 	References []string `json:"references"`
 	OutputPath string   `json:"output_path,omitempty"`
@@ -41,6 +42,7 @@ type Job struct {
 	StyleName     string     `json:"style_name"`
 	Model         string     `json:"model"`
 	Steps         int        `json:"steps"`
+	MaxSeconds    int        `json:"max_seconds"`
 	Seed          int64      `json:"seed"`
 	KeyID         string     `json:"key_id"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -63,7 +65,7 @@ func (s *Server) job(id string) (*Job, error) {
 	if e != nil {
 		return nil, e
 	}
-	var j storedJob
+	j := storedJob{Job: Job{MaxSeconds: 30}, Snapshot: inference{MaxSeconds: 30}}
 	e = json.Unmarshal(b, &j)
 	j.Input = j.Snapshot
 	return &j.Job, e
@@ -85,7 +87,7 @@ func (s *Server) jobs() ([]*Job, error) {
 		if e = rows.Scan(&b); e != nil {
 			return nil, e
 		}
-		var j storedJob
+		j := storedJob{Job: Job{MaxSeconds: 30}, Snapshot: inference{MaxSeconds: 30}}
 		if e = json.Unmarshal(b, &j); e != nil {
 			return nil, e
 		}
@@ -155,6 +157,7 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 		StyleID     string `json:"style_id"`
 		Model       string `json:"model"`
 		Steps       *int   `json:"steps"`
+		MaxSeconds  *int   `json:"max_seconds"`
 		Seed        *int64 `json:"seed"`
 	}
 	d := json.NewDecoder(bytes.NewReader(body))
@@ -182,6 +185,14 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 	}
 	if (q.Model == "small" && steps != 40) || (q.Model == "small-mf" && steps != 4 && steps != 8 && steps != 16) {
 		fail(w, 422, "invalid_steps")
+		return
+	}
+	maxSeconds := 30
+	if q.MaxSeconds != nil {
+		maxSeconds = *q.MaxSeconds
+	}
+	if maxSeconds < 1 || maxSeconds > 120 {
+		fail(w, 422, "invalid_max_seconds")
 		return
 	}
 	seed := int64(0)
@@ -230,7 +241,7 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "queue_full")
 		return
 	}
-	in := inference{Text: q.Text, Caption: st.Caption, Model: q.Model, Steps: steps, Seed: seed, References: append([]string{}, c.Paths...)}
+	in := inference{Text: q.Text, Caption: st.Caption, Model: q.Model, Steps: steps, MaxSeconds: maxSeconds, Seed: seed, References: append([]string{}, c.Paths...)}
 	var validation struct {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
@@ -276,7 +287,7 @@ func (s *Server) createGeneration(w http.ResponseWriter, r *http.Request) {
 		validation.CaptionTokens = nil
 	}
 	now := s.now()
-	j := &Job{ID: id(), State: "queued", Text: q.Text, CharacterID: c.ID, CharacterName: c.Name, StyleID: st.ID, StyleName: st.Name, Model: q.Model, Steps: steps, Seed: seed, KeyID: scope, CreatedAt: now, Input: in}
+	j := &Job{ID: id(), State: "queued", Text: q.Text, CharacterID: c.ID, CharacterName: c.Name, StyleID: st.ID, StyleName: st.Name, Model: q.Model, Steps: steps, MaxSeconds: maxSeconds, Seed: seed, KeyID: scope, CreatedAt: now, Input: in}
 	tx, e := s.db.Begin()
 	if e == nil {
 		_, e = tx.Exec("INSERT INTO jobs VALUES(?,?,?,?)", j.ID, j.State, now.Format(time.RFC3339Nano), jobBytes(j))

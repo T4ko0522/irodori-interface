@@ -40,6 +40,7 @@ class ReferenceRuntime(upstream.InferenceRuntime):
         self.default_max_ref_seconds = 30
 
     def synthesize(self, request):
+        self.sampling_request = request
         latent, _ = self._load_reference_latent(req=request, batch_size=1, messages=[])
         # Expose the reference steps that reached the model boundary as frames.
         return SimpleNamespace(audio=latent.reshape(-1), sample_rate=8000)
@@ -63,6 +64,7 @@ def test_synthesis_uses_all_reference_latents_beyond_120_seconds(tmp_path):
             caption="自然な声",
             model="small-mf",
             steps=8,
+            max_seconds=120,
             seed=42,
             references=[str(reference)] * 4,
             output_path=str(output),
@@ -71,3 +73,5 @@ def test_synthesis_uses_all_reference_latents_beyond_120_seconds(tmp_path):
 
     assert result == {"sample_rate": 8000, "frames": 124}
     assert sf.info(output).frames == 124
+    assert inference.runtime.sampling_request.max_seconds == 120
+    assert inference.runtime.sampling_request.num_steps == 8

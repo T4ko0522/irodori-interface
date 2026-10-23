@@ -182,6 +182,7 @@ class Inference:
                     # None restores the checkpoint default; zero disables trimming.
                     max_ref_seconds=0,
                     num_steps=request["steps"],
+                    max_seconds=request["max_seconds"],
                     seed=request["seed"],
                 )
             )

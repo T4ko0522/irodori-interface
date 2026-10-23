@@ -271,7 +271,7 @@ func (s *Server) createCharacter(w http.ResponseWriter, r *http.Request) {
 		TextTokens    *int `json:"text_tokens"`
 		CaptionTokens *int `json:"caption_tokens"`
 	}
-	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: q.Caption, Model: "small-mf", Steps: 8, Seed: 42, References: c.Paths}, &validation)
+	status, err := s.worker(r.Context(), "/validate", inference{Text: "確認。", Caption: q.Caption, Model: "small-mf", Steps: 8, MaxSeconds: 30, Seed: 42, References: c.Paths}, &validation)
 	if err != nil || validation.TextTokens == nil || validation.CaptionTokens == nil {
 		for _, p := range c.Paths {
 			_ = os.Remove(p)

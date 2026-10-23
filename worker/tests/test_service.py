@@ -7,6 +7,7 @@ from irodori_worker.service import Service, WorkerError
 
 class FakeInference:
     def validate(self, request):
+        self.last_request = request
         if len(request["text"]) > 16:
             raise WorkerError("token_limit", "Token limit exceeded.", 422)
         return {"text_tokens": 3, "caption_tokens": 2}
@@ -31,6 +32,7 @@ def service_request(tmp_path):
         caption="自然な声",
         model="small-mf",
         steps=8,
+        max_seconds=30,
         seed=42,
         references=[str(reference)],
     )
@@ -143,3 +145,19 @@ def test_empty_text_is_a_semantic_input_error(service_request):
         service.handle("/validate", request)
     assert error.value.status == 422
     assert error.value.code == "invalid_request"
+
+
+@pytest.mark.parametrize("seconds", [1, 120])
+def test_max_seconds_reaches_inference(service_request, seconds):
+    service, request = service_request
+    request["max_seconds"] = seconds
+    service.handle("/validate", request)
+    assert service.inference.last_request["max_seconds"] == seconds
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 121, 1.5, True, "30", None])
+def test_reject_invalid_max_seconds(service_request, seconds):
+    service, request = service_request
+    request["max_seconds"] = seconds
+    with pytest.raises(WorkerError, match="Invalid max_seconds"):
+        service.handle("/validate", request)

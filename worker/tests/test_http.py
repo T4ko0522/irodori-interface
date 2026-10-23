@@ -96,6 +96,7 @@ def test_process_validation_boundary(worker, tmp_path, text, status, expected):
         caption="自然",
         model="small",
         steps=40,
+        max_seconds=30,
         seed=42,
         references=[str(path)],
     )
